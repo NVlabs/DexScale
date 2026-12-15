@@ -1,0 +1,27 @@
+# Learning Rate Sweep for Dex
+#
+# Usage:
+#   First set wandb.entity in experiments/configs/dex.py to your W&B username or team.
+#   dex_scale sweep experiments/configs/dex.py \
+#       --sweep experiments/sweeps/lr_sweep.yaml \
+#       --num_servers 4 --count 20
+
+method: bayes
+metric:
+  name: episode_reward
+  goal: maximize
+
+parameters:
+  task_args.agent.params.config.learning_rate:
+    min: 0.00001
+    max: 0.001
+    distribution: log_uniform_values
+
+  task_args.agent.params.config.horizon_length:
+    values: [8, 16, 32]
+
+  task_args.agent.params.config.mini_epochs:
+    values: [2, 4, 8]
+
+  seed:
+    values: [1, 2, 3, 42]

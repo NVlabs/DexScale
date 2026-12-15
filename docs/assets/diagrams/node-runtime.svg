@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 900" role="img" aria-labelledby="title description">
+  <title id="title">DexScale runtime: independent processes and node-local GPU transport</title>
+  <desc id="description">Researchers and agents send control requests through the CLI or API to DexScaleServer and experiment orchestration. Inside a GPU node, persistent DexScaleSimWorker processes run Isaac Lab and write experience to SharedGPUStorage. Independent learner processes read through SharedSlotBuffer and publish policy weights through SharedPolicy. CPU metadata coordinates ownership and leases; CUDA IPC and GPU copies carry payloads. Learner ranks synchronize gradients with other nodes through DDP. Replay and policy transport remain local to each node.</desc>
+  <defs>
+    <marker id="data-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#37843b"/></marker>
+    <marker id="control-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#788780"/></marker>
+    <marker id="ddp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#137e91"/></marker>
+    <style>
+      text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #202e32; }
+      .eyebrow { font-size: 16px; font-weight: 700; letter-spacing: 2px; fill: #49625b; }
+      .heading { font-size: 32px; font-weight: 700; letter-spacing: -.6px; }
+      .title { font-size: 23px; font-weight: 700; }
+      .body { font-size: 19px; fill: #465958; }
+      .small { font-size: 17px; fill: #526564; }
+      .label { font-size: 17px; font-weight: 600; fill: #36723d; }
+      .code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 17px; }
+      .data { fill: none; stroke: #37843b; stroke-width: 3; marker-end: url(#data-arrow); }
+      .control { fill: none; stroke: #788780; stroke-width: 2; stroke-dasharray: 5 6; marker-end: url(#control-arrow); }
+    </style>
+  </defs>
+  <rect width="1080" height="900" rx="22" fill="#f5f8f6"/>
+  <text class="eyebrow" x="42" y="43">DISTRIBUTED EXECUTION</text>
+  <text class="heading" x="42" y="86">Control the experiment. Keep payloads on the GPU.</text>
+  <rect x="42" y="118" width="272" height="92" rx="14" fill="#fff" stroke="#cbdad1"/>
+  <text class="title" x="62" y="152">Researcher or agent</text>
+  <text class="body" x="62" y="184">CLI / HTTP API</text>
+  <path class="control" d="M314 164H404"/>
+  <rect x="410" y="118" width="628" height="92" rx="14" fill="#183b32"/>
+  <text class="title" style="fill:#fff" x="434" y="152">DexScaleServer + experiment orchestrator</text>
+  <text class="body" style="fill:#dce9df" x="434" y="184">Worker placement · discovery · launch · lifecycle · health</text>
+  <path class="control" d="M540 210V240"/>
+  <rect x="42" y="246" width="996" height="464" rx="20" fill="#fff" stroke="#b8cfc1" stroke-width="2"/>
+  <text class="eyebrow" x="66" y="281">GPU NODE</text>
+  <text class="small" x="250" y="281">Independent simulation workers and learner subprocesses</text>
+  <rect x="66" y="301" width="948" height="46" rx="10" fill="#eef1ef"/>
+  <text class="body" x="88" y="331">CPU metadata + allocator lock</text>
+  <text class="small" x="470" y="331">Claims · sample ownership · leases · accounting</text>
+  <path class="control" d="M186 347V374"/>
+  <path class="control" d="M528 347V374"/>
+  <path class="control" d="M880 347V374"/>
+  <rect x="66" y="382" width="244" height="150" rx="14" fill="#eff8f6" stroke="#bed9d5"/>
+  <text class="title" x="86" y="417">Rollout workers</text>
+  <text class="body" x="86" y="449">Isaac Lab environments</text>
+  <text class="body" x="86" y="479">Policy inference</text>
+  <text class="small" x="86" y="509">Persistent simulation</text>
+  <rect x="406" y="382" width="244" height="150" rx="14" fill="#edf4e5" stroke="#b5cc9c"/>
+  <text class="title" x="426" y="417">Shared replay</text>
+  <text class="code" x="426" y="450">SharedGPUStorage</text>
+  <text class="body" x="426" y="479">GPU tensor allocation</text>
+  <text class="small" x="426" y="509">Owned by learner rank</text>
+  <rect x="746" y="382" width="268" height="150" rx="14" fill="#183b32"/>
+  <text class="title" style="fill:#fff" x="766" y="417">Learner rank</text>
+  <text class="code" style="fill:#dce9df" x="766" y="450">SharedSlotBuffer</text>
+  <text class="body" style="fill:#dce9df" x="766" y="479">DexRL algorithm + optimizer</text>
+  <text class="small" style="fill:#c6decd" x="766" y="509">Owns replay + policy storage</text>
+  <path class="data" d="M310 451H398"/>
+  <text class="label" x="357" y="433" text-anchor="middle">write</text>
+  <path class="data" d="M650 451H738"/>
+  <text class="label" x="698" y="433" text-anchor="middle">read</text>
+  <rect x="406" y="578" width="244" height="76" rx="12" fill="#edf4e5" stroke="#b5cc9c"/>
+  <text class="title" x="426" y="608">Policy state</text>
+  <text class="code" x="426" y="637">SharedPolicy</text>
+  <path class="data" d="M880 532V615H658"/>
+  <text class="label" x="767" y="598" text-anchor="middle">publish weights</text>
+  <path class="data" d="M406 615H188V540"/>
+  <text class="label" x="300" y="598" text-anchor="middle">load weights</text>
+  <text class="small" x="66" y="688">Node-local payloads: CUDA IPC + GPU copies. Source leases last until GPU reads finish.</text>
+  <path d="M986 536V757" fill="none" stroke="#137e91" stroke-width="3" marker-start="url(#ddp-arrow)" marker-end="url(#ddp-arrow)"/>
+  <rect x="760" y="720" width="212" height="30" rx="9" fill="#f5f8f6"/>
+  <text class="label" style="fill:#137e91" x="958" y="741" text-anchor="end">DDP gradient sync</text>
+  <rect x="610" y="766" width="428" height="84" rx="14" fill="#edf5f7" stroke="#b3d5df"/>
+  <text class="title" x="632" y="800">Learner ranks on other nodes</text>
+  <text class="small" x="632" y="829">Node-local replay and policy; distributed gradients.</text>
+  <path d="M66 782H113" stroke="#37843b" stroke-width="3" marker-end="url(#data-arrow)"/>
+  <text class="small" x="128" y="788">GPU payload</text>
+  <path d="M66 818H113" class="control"/>
+  <text class="small" x="128" y="824">Control / metadata coordination</text>
+  <text class="small" x="42" y="878">HTTP handles control and discovery; collection and replay reads do not issue per-step HTTP requests.</text>
+</svg>

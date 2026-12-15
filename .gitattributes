@@ -1,0 +1,4 @@
+# Unified diffs contain required space-prefixed blank context lines.
+patches/*.patch -whitespace
+# Serve the original project videos without putting large payloads in Git history.
+docs/assets/media/*.mp4 filter=lfs diff=lfs merge=lfs -text

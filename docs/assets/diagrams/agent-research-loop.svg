@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 760" role="img" aria-labelledby="title description">
+  <title id="title">The agent-directed research loop: define, train, evaluate and revise the experiment</title>
+  <desc id="description">A researcher or agent defines an Isaac Lab task and experiment, launches collection and policy optimization, evaluates metrics and recorded behavior, then revises the experiment and builds on evaluated checkpoints. Supported CLI and API controls connect the decision loop to persistent workers and learners. Each operation explicitly determines which state can be preserved. Simulation, learner and replay lifetimes have separate contracts; a checkpoint is reusable learned state, not a running simulation.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#398447"/></marker>
+    <style>
+      text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #202e32; }
+      .eyebrow { font-size: 16px; font-weight: 700; letter-spacing: 2px; fill: #49625b; }
+      .heading { font-size: 32px; font-weight: 700; letter-spacing: -.7px; }
+      .title { font-size: 25px; font-weight: 700; }
+      .body { font-size: 19px; fill: #465958; }
+      .small { font-size: 17px; fill: #526564; }
+      .step { font-size: 19px; font-weight: 700; fill: #276b39; }
+      .flow { fill: none; stroke: #398447; stroke-width: 3; marker-end: url(#arrow); }
+      .icon { fill: none; stroke: #a7df6c; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect width="1080" height="760" rx="22" fill="#f5f8f6"/>
+  <text class="eyebrow" x="42" y="43">AGENT-DIRECTED ROBOT LEARNING</text>
+  <text class="heading" x="42" y="86">Evaluate. Revise. Build on what works.</text>
+  <path class="flow" d="M478 212H594"/>
+  <path class="flow" d="M968 255H1038V548H1004"/>
+  <path class="flow" d="M602 548H486"/>
+  <path class="flow" d="M84 505H42V212H76"/>
+  <rect x="84" y="142" width="394" height="164" rx="18" fill="#fff" stroke="#bed9d5"/>
+  <circle cx="118" cy="178" r="17" fill="#e5f1e5"/>
+  <text class="step" x="118" y="184" text-anchor="middle">1</text>
+  <text class="title" x="150" y="187">Define</text>
+  <text class="body" x="108" y="228">Task · rewards · observations</text>
+  <text class="body" x="108" y="258">Learning and runtime configuration</text>
+  <text class="small" x="108" y="286">Validate the environment before training.</text>
+  <rect x="602" y="142" width="394" height="164" rx="18" fill="#edf4e5" stroke="#b5cc9c"/>
+  <circle cx="636" cy="178" r="17" fill="#dcebbf"/>
+  <text class="step" x="636" y="184" text-anchor="middle">2</text>
+  <text class="title" x="668" y="187">Train</text>
+  <text class="body" x="626" y="228">Collect experience · optimize policies</text>
+  <text class="body" x="626" y="258">Monitor progress and worker health</text>
+  <text class="small" x="626" y="286">Execute through persistent infrastructure.</text>
+  <rect x="270" y="338" width="540" height="108" rx="18" fill="#183b32"/>
+  <g class="icon" transform="translate(296 367)"><rect x="0" y="8" width="48" height="31" rx="8"/><path d="M24 0v8M9 22h4m22 0h4M16 31h16M-6 20v9m60-9v9"/><circle cx="24" cy="0" r="3"/></g>
+  <text class="title" style="fill:#fff" x="368" y="381">Researcher or agent</text>
+  <text class="body" style="fill:#dce9df" x="368" y="415">Inspect evidence. Decide. Act via CLI / API.</text>
+  <rect x="602" y="478" width="394" height="164" rx="18" fill="#fff" stroke="#bed9d5"/>
+  <circle cx="636" cy="514" r="17" fill="#e5f1e5"/>
+  <text class="step" x="636" y="520" text-anchor="middle">3</text>
+  <text class="title" x="668" y="523">Evaluate</text>
+  <text class="body" x="626" y="564">Metrics · rollouts · behavior videos</text>
+  <text class="body" x="626" y="594">Compare success and failure cases</text>
+  <text class="small" x="626" y="622">Use behavior to guide the next decision.</text>
+  <rect x="84" y="478" width="394" height="164" rx="18" fill="#fff" stroke="#bed9d5"/>
+  <circle cx="118" cy="514" r="17" fill="#e5f1e5"/>
+  <text class="step" x="118" y="520" text-anchor="middle">4</text>
+  <text class="title" x="150" y="523">Revise the experiment</text>
+  <text class="body" x="108" y="564">Refine tasks and training settings</text>
+  <text class="body" x="108" y="594">Build on evaluated checkpoints</text>
+  <text class="small" x="108" y="622">Choose explicitly which state to reuse.</text>
+  <path d="M84 680H996" stroke="#cadbd0"/>
+  <text class="body" x="540" y="710" text-anchor="middle">Persistent infrastructure supports iteration; each state owner keeps its own lifecycle.</text>
+  <text class="small" x="540" y="738" text-anchor="middle">Simulation reuse, learner replacement and checkpoint restoration have separate compatibility rules.</text>
+</svg>

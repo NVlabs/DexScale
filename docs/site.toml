@@ -1,0 +1,10 @@
+# Public source repository and explicit companion website configuration.
+[repository]
+url = "https://github.com/NVlabs/DexScale"
+provider = "github"
+
+[sites.dex]
+env = "DEX_DOCS_URL"
+
+[sites.dex-rl]
+env = "DEX_RL_DOCS_URL"

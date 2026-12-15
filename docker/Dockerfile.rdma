@@ -1,0 +1,57 @@
+# InfiniBand/RDMA userspace layer over a supplied simulator base.
+# Application sources and patches are installed by task startup.
+# Build with docker/build_rdma_image.sh; see docker/README.md.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# Root for the installs below, and for the runtime too. The pod template grants
+# CAP_IPC_LOCK, but a uid=1000 process receives it in the bounding set only —
+# not permitted or effective — so memlock stays at 64 KiB and RDMA memory
+# registration fails with ENOMEM. OSMO exposes no workflow-level alternative:
+# runAsUser is rejected by the task schema and the target platform refuses
+# privileged. Everything here therefore runs as root, which is why this is a
+# separate RDMA image rather than a change to the shared base.
+USER root
+
+# ibverbs-providers supplies the mlx5 provider and /etc/libibverbs.d config,
+# without which NCCL's internal IB plugin enumerates zero RoCE devices.
+# curl + bzip2 are for the HPC-X tarball below.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libibverbs1 \
+    ibverbs-providers \
+    librdmacm1 \
+    libibumad3 \
+    ibverbs-utils \
+    rdma-core \
+    git \
+    curl \
+    bzip2 \
+ && rm -rf /var/lib/apt/lists/*
+
+# HPC-X 2.21, inbox variant — built against the upstream rdma-core/libibverbs
+# installed above rather than a bundled MOFED, so the two stacks agree.
+# Provides nccl_rdma_sharp_plugin. The ldconfig step below exposes its
+# dependencies; workflows select the plugin itself through LD_LIBRARY_PATH.
+ARG HPCX_URL=https://content.mellanox.com/hpc/hpc-x/v2.21/hpcx-v2.21-gcc-inbox-ubuntu24.04-cuda12-x86_64.tbz
+ARG HPCX_DIR=hpcx-v2.21-gcc-inbox-ubuntu24.04-cuda12-x86_64
+ARG HPCX_SHA256=1006f44c826d967f07d4c18f1e6ee8c077122b25b3e60644be1a2a02f33325f7
+RUN curl -fsSL "$HPCX_URL" -o /tmp/hpcx.tbz \
+ && echo "$HPCX_SHA256  /tmp/hpcx.tbz" | sha256sum -c - \
+ && tar -xjf /tmp/hpcx.tbz -C /opt \
+ && mv "/opt/$HPCX_DIR" /opt/hpcx \
+ && rm /tmp/hpcx.tbz
+
+# Make the plugin's dependencies resolvable, but deliberately leave the plugin
+# directory itself off this list. libnccl-net.so pulls in libsharp_coll, which
+# pulls hcoll and ucc; without them NCCL falls back to its internal plugin with
+# no error. Putting the plugin on the global path as well would load it for
+# every run, including single-node ones that never asked for it — and routing
+# intra-node collectives through an IB plugin instead of NVLink/P2P costs far
+# more than it gains. Cross-node workflows opt in via LD_LIBRARY_PATH.
+RUN printf '%s\n' \
+      /opt/hpcx/sharp/lib \
+      /opt/hpcx/hcoll/lib \
+      /opt/hpcx/ucc/lib \
+      /opt/hpcx/ucx/lib \
+      > /etc/ld.so.conf.d/hpcx.conf \
+ && ldconfig

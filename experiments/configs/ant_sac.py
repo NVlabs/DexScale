@@ -1,0 +1,61 @@
+# Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# This work is made available under the NVIDIA License. See the LICENSE file in the
+# repository root for its terms.
+
+"""
+Isaac-Ant-Direct SAC — the per-draw (off-policy) path under dex_scale.
+
+The learner never acquires whole rounds: SAC's update() draws batch_size
+transitions per gradient step from a retained pool the rollout keeps filling.
+Same knobs the standalone dex-rl sac config ships; dex_scale only hosts the
+pool and the rollout/learner split.
+
+Usage:
+    dex_scale launch experiments/configs/ant_sac.py --servers localhost:9000 --set wandb.entity=your_username_or_team
+"""
+
+from dex_scale.cluster.config import (
+    ExperimentConfig,
+    NodeConfig,
+    WandbConfig,
+)
+
+config = ExperimentConfig(
+    name="ant_sac",
+    tasks=["Isaac-Ant-Direct"],
+    learner="dex_rl", rollout="dex_rl",
+    seed=42,
+
+    per_node=[NodeConfig(
+        rollout_gpus=["cuda:0"],
+        learner_gpus=["cuda:1"],
+        envs_per_rollout=4096,
+        physics="isaacsim_physx",
+        # 65536 slots = 16 rounds of 4096 envs at T=8; the ring recycles
+        # the oldest read round when a writer needs space.
+        replay_buffer=dict(
+            capacity_slots=65536,  # slots; a multiple of envs_per_rollout
+            learner_read="copy_out",  # zero_copy | copy_out
+            stale_timeout_s=60,  # writer-death reclaim
+        ),
+        # No learner_batch_slots: a per-draw algorithm reads algo_cfg.batch_size
+        # transitions per gradient step, gated by algo_cfg.replay.min_complete_slots.
+        rollout_policy_sync_strategy="auto",  # auto | alias | copy
+        learner_inference_policy="shared",  # shared | frozen
+        frozen_policy_publish="best_effort",  # best_effort | blocking
+        p2p_queue_size=100,  # cross-GPU P2P copy-queue depth (sim<->buffer comm)
+    )],
+
+    task_args={
+        "algorithm": "sac",
+        # Replay rules: SAC's REPLAY_DEFAULTS (dex_rl/algos/off_policy/algo.py) apply; min_complete_slots has no default.
+        # 24576 = 6 rounds of 4096 envs; clears the (n_step+1)*envs draw floor (sac n_step=2).
+        "algo_cfg.replay.min_complete_slots": 24576,
+    },
+
+    wandb=WandbConfig(
+        project="dex_rl",
+        entity="<your-wandb-entity>",
+    ),
+)

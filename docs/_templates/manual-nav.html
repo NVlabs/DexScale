@@ -1,0 +1,23 @@
+{% if pagename.startswith('dex-scale/') %}
+<nav class="bd-links bd-docs-nav" aria-label="This manual">
+  <div class="bd-toc-item navbar-nav active">
+    {% if dex_manual_orphan %}
+    <a href="{{ pathto(pagename.split('/')[0] ~ '/index') }}">Open manual contents</a>
+    {% else %}
+    {{ generate_toctree_html(startdepth=1, kind="sidebar", maxdepth=theme_max_navbar_depth|int,
+         collapse=theme_collapse_navbar|tobool, includehidden=True, titles_only=True,
+         show_nav_level=theme_show_navbar_depth|int) }}
+    {% endif %}
+  </div>
+</nav>
+{% endif %}
+<nav class="dex-shared-nav" aria-label="Framework overview">
+  <p>Framework overview</p>
+  <a href="{{ pathto(root_doc) }}">Documentation home</a>
+  <a href="{{ pathto('dex-scale/index') }}">DexScale manual</a>
+  <a href="{{ pathto('overview/learning-path') }}">Start here</a>
+  <a href="{{ pathto('overview/installation') }}">Install the stack</a>
+  <a href="{{ pathto('overview/architecture') }}">Architecture</a>
+  <a href="{{ pathto('overview/workflows') }}">Choose a workflow</a>
+  <a href="{{ pathto('overview/cheat-sheets') }}">Cheat sheets</a>
+</nav>

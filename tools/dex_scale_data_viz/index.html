@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dex_scale_data_viz — the data plane, live</title>
+<style>
+  :root { color-scheme: dark; }
+  body { background:#111418; color:#d8dee6; font:13px/1.4 ui-monospace,monospace; margin:0; padding:16px 20px; }
+  h1 { font-size:15px; margin:0 0 2px; color:#fff; }
+  .sub { color:#7d8590; margin-bottom:12px; }
+  .row { display:flex; gap:18px; flex-wrap:wrap; align-items:flex-start; }
+  fieldset { border:1px solid #2b3138; border-radius:6px; padding:8px 12px; }
+  legend { color:#7d8590; padding:0 6px; font-size:11px; }
+  label { display:inline-block; margin:2px 10px 2px 0; }
+  input[type=number] { width:64px; background:#1b2026; color:#d8dee6; border:1px solid #2b3138; border-radius:4px; padding:2px 4px; }
+  select, button { background:#1b2026; color:#d8dee6; border:1px solid #2b3138; border-radius:4px; padding:3px 8px; cursor:pointer; }
+  button:hover { border-color:#58a6ff; }
+  canvas { background:#0b0e11; border:1px solid #2b3138; border-radius:6px; display:block; margin-top:10px; }
+  .metrics span { display:inline-block; min-width:150px; margin:1px 12px 1px 0; }
+  .metrics b { color:#fff; }
+  .legend span { margin-right:14px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  .reason { color:#f85149; margin-top:6px; min-height:1.3em; }
+  .params label { color:#9da5b0; }
+  .hidden { display:none; }
+  .panel { margin-top:12px; padding:12px; border:1px solid #2b3138; border-radius:6px; }
+  .boundary { display:flex; gap:16px; margin-top:10px; }
+  .boundary div { flex:1; padding:10px; background:#1b2026; border-radius:6px; }
+  .ring { display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin:7px 0; }
+  .ring strong { width:205px; color:#9da5b0; }
+  .fragment { padding:3px 6px; border:1px solid #2ea043; border-radius:4px; }
+  .fragment.leased { border-color:#d29922; color:#d29922; }
+  .gap { color:#f85149; }
+  pre { white-space:pre-wrap; margin:8px 0 0; color:#a5d6ff; }
+</style>
+</head>
+<body>
+<h1>dex-scale data plane — collection, replay and training</h1>
+<div class="sub">A schematic at allocation-block granularity, using the shipped config vocabulary.
+ Timings are illustrative; this page does not predict measured GPU FPS or contention.
+ Greyed-out combinations follow composition rules for PPO horizons or SAC/TD3 windows.
+ <b>Perf/*</b> readouts are schematic counterparts of the learner metrics.
+ Cross-device P2P transports per-step writes while claimed slots are FILLING;
+ publication waits for those copies. That queue is not simulated here.</div>
+
+<div class="row">
+  <fieldset><legend>DexRL YAML — shared configuration</legend>
+    <label>example <select id="preset"></select></label>
+    <label>buffer.window_mode <select id="window_mode"><option>default</option><option>logical</option><option>trailing</option></select></label>
+    <div class="sub">dex-scale override: <code>task_args["buffer.window_mode"]</code></div>
+  </fieldset>
+  <fieldset><legend>NodeConfig — topology and whole-horizon batch</legend>
+    <label>envs_per_rollout <input id="envs_per_rollout" type="number" value="4096" step="512"></label>
+    <label>rollout GPU count <input id="rollout_gpus" type="number" value="1" min="1" max="8"></label>
+    <label>learner GPU count <input id="learner_gpus" type="number" value="1" min="1" max="8"></label>
+    <label id="lbl_learner_batch_slots" title="NodeConfig.learner_batch_slots: slots per learner rank per iteration">learner_batch_slots <input id="learner_batch_slots" type="number" value="8192" step="512" style="width:84px"></label>
+    <div class="sub">Counts here; real <code>NodeConfig.rollout_gpus</code> and <code>NodeConfig.learner_gpus</code> are device lists.</div>
+  </fieldset>
+  <fieldset><legend>NodeConfig.replay_buffer — storage</legend>
+    <label title="slots; a multiple of envs_per_rollout; == one round (envs_per_rollout × rollout_gpus) is lockstep sync, deeper is async overlap">capacity_slots <input id="capacity_slots" type="number" value="81920" step="4096" style="width:84px"></label>
+    <label title="Whole horizons: zero_copy leases through the update; copy_out leases through the copy. Window draws always gather private data and release after the copy; this setting also changes retention's victim rule.">learner_read <select id="learner_read"><option>zero_copy</option><option>copy_out</option></select></label>
+    <label title="Where a colocated writer claims while its own shard is full: require waits for a local position; prefer falls through to a remote shard. Claims that span shards keep the full order.">claim_locality <select id="claim_locality"><option>require</option><option>prefer</option></select></label>
+    <label title="writer-death reclaim (ticks here)">stale_timeout_s <input id="stale_timeout_s" type="number" value="60" min="1"></label>
+  </fieldset>
+  <fieldset><legend>algorithm — declares consumption</legend>
+    <label title="Derived from the algorithm, not an algo_cfg.replay key">consumer <select id="granularity"><option value="slot">PPO horizons</option><option value="window">SAC/TD3 windows</option></select></label>
+    <label id="lbl_policy_surrogate">algo_cfg.policy_surrogate <select id="policy_surrogate"><option>ppo</option><option>ppo_with_target</option><option>decoupled</option></select></label>
+  </fieldset>
+  <fieldset><legend>algo_cfg.replay — replay rules</legend>
+    <label>sampling <select id="sampling"></select></label>
+    <label>retention <select id="retention"></select></label>
+    <label>flow_control <select id="flow_control"></select></label>
+    <label id="lbl_min_complete_slots" title="no draw until this many slots are COMPLETE — window-granular algorithms only">min_complete_slots <input id="min_complete_slots" type="number" value="16384" step="4096" style="width:84px"></label>
+    <span id="params" class="params"></span>
+  </fieldset>
+  <fieldset><legend>rollout and algo_cfg — window geometry</legend>
+    <label title="timesteps per slot (T)">rollout_horizon <input id="rollout_horizon" type="number" value="24" min="1"></label>
+    <label title="algo_cfg.n_step; required context is derived, not configured separately">n_step <input id="n_step" type="number" value="1" min="1"></label>
+    <label title="algo_cfg.batch_size: transitions (feed-forward) or sequence windows (recurrent) per learner draw">batch_size <input id="batch_size" type="number" value="8192" step="1024"></label>
+    <label><input id="recurrent" type="checkbox"> recurrent policy</label>
+    <label>recurrent.seq_length <input id="seq_length" type="number" value="4" min="1"></label>
+    <label>recurrent.burn_in <input id="burn_in" type="number" value="2" min="0"></label>
+    <label>recurrent.stride <input id="stride" type="number" value="1" min="1"></label>
+    <label>recurrent.state_init <select id="state_init"><option>zero</option><option>stored</option></select></label>
+    <div class="sub">Recurrent controls are under <code>algo_cfg.recurrent</code>. This model uses <code>critic_state_init: zero</code>; hidden-state values are not simulated.</div>
+  </fieldset>
+  <fieldset><legend>illustrative timing</legend>
+    <label>fill ticks <input id="fill_ticks" type="number" value="42" min="1"></label>
+    <label>update ticks <input id="update_ticks" type="number" value="27" min="1"></label>
+    <label title="window or whole-horizon copy_out duration; 0 = sub-tick">copy ticks <input id="copy_ticks" type="number" value="0" min="0"></label>
+    <label>seed <input id="seed" type="number" value="0"></label>
+  </fieldset>
+  <fieldset><legend>run</legend>
+    <button id="playpause">⏸ pause</button>
+    <button id="back10">⏮ −10</button>
+    <button id="back1">⏮ −1</button>
+    <button id="step1">⏭ +1</button>
+    <button id="step10">⏭ +10</button>
+    <label>speed <input id="speed" type="number" value="4" min="1" max="60"> ticks/frame</label>
+    <button id="reset">↺ reset</button>
+    <label title="slots validated and leased together for this read"><input type="checkbox" id="showMutex" checked> read leases</label>
+  </fieldset>
+  <fieldset><legend>worker lifecycle scenario</legend>
+    <label>blocks per worker <select id="worker_width"><option>1</option><option>2</option><option>4</option></select></label>
+    <button id="join_worker">join worker</button>
+    <select id="worker_id" aria-label="worker"></select>
+    <button id="drop_worker">drop</button><button id="restart_worker">restart</button>
+    <div class="sub">A 1/2/4-block claim reserves 1/2/4 × envs_per_rollout contiguous slots. Successive claims may land elsewhere.<br>
+      Drop models worker death; restart starts a new incarnation. This does not exercise IPC reattachment or fence a still-running old writer.</div>
+  </fieldset>
+</div>
+<div class="reason" id="reason"></div>
+<div class="panel" id="window_explanation"></div>
+<div class="boundary">
+  <div><b>CPU · ownership and indexing</b><br>Slot metadata, logical candidates and references, publication progress, validation and atomic leases under the host lock.</div>
+  <div><b>GPU · payload and learning</b><br>Observations, selective trailing writes, tensor indexing, gathers and normalization. Copy-out reads may gather noncontiguous blocks; their source leases last until CUDA completion.</div>
+</div>
+<div class="panel"><b>Replay sampling and minibatch planning are separate</b><br>
+  <code>algo_cfg.replay.sampling</code> chooses resident slots or window anchors; this page animates that selection.
+  <code>algo_cfg.planner</code> orders an acquired PPO/DAgger batch on the GPU:
+  <code>EpochPermutation</code> (default, <code>shuffle_data</code>) or
+  <code>VersionStratifiedBatchSampler</code> (<code>shuffle</code>), or
+  <code>SapgMinibatchPlanner</code> (SAPG-conditioned minibatches).
+  Minibatch order, losses and target-policy updates are not simulated. Off-policy algorithms have no <code>algo_cfg.planner</code> knob.<br>
+  Off-policy observation statistics advance on newly published nominal rows through <code>Buffer.read_since</code>;
+  claims, repeated draws and trailing context do not advance them. This page does not compute normalizer values.
+  See <a href="./README.md">model scope and config mapping</a>.</div>
+
+<div class="metrics" id="metrics" style="margin-top:6px"></div>
+<div class="legend" style="margin-top:6px">
+  <span><span class="dot" style="background:#3d434b"></span>EMPTY</span>
+  <span><span class="dot" style="background:#2f6feb"></span>FILLING (writer hue)</span>
+  <span><span class="dot" style="background:#2ea043"></span>COMPLETE (darkens with age)</span>
+  <span><span class="dot" style="background:#d29922"></span>leased (windows: through copy completion; whole horizons: copy_out copy or zero_copy update)</span>
+  <span><span class="dot" style="border:1.5px solid #58a6ff; background:transparent"></span>read leases</span>
+  <span style="color:#7d8590">"filling with vN" = the writer's newest synced version at claim; "training on vA…vB" = versions stamped
+   on the acquired rounds (training on v3 while filling v300 is a faithful picture of a re-read livelock) ·
+   block label = version · ×n = times_trained · window consumer:
+   <span style="color:#ffb43c">█</span> fetched context, <span style="color:#fff">▂</span> loss-row heat</span>
+</div>
+<div class="panel hidden" id="logical_panel"><b>Logical rings · references to physical blocks</b>
+  <div class="sub">One ring per worker incarnation and environment group. Arrows follow time, including when physical addresses wrap. Gaps break windows.</div>
+  <div id="logical_rings"></div>
+</div>
+
+<div style="display:flex; gap:14px; align-items:flex-start">
+  <canvas id="grid" width="560" height="600"></canvas>
+  <canvas id="chart" width="680" height="600"></canvas>
+</div>
+
+<script src="./sim.js"></script>
+<script>
+const { makeSim, EMPTY, FILLING, COMPLETE, STRATEGIES, RETENTIONS, FLOWS, PRESETS, checkComposition, uiSelect, optionReasons, disabledOptions, callForm, windowSpec } = window.DexScaleDataViz;
+const $ = id => document.getElementById(id);
+const grid = $("grid").getContext("2d"), chart = $("chart").getContext("2d");
+const workerHue = i => `hsl(${(210 + i * 47) % 360} 70% 55%)`;
+
+// Options carry an explicit value: the label may gain a marker, the value never changes.
+for (const [id, m] of [["sampling", STRATEGIES], ["retention", RETENTIONS], ["flow_control", FLOWS]])
+  for (const name of Object.keys(m)) { const o = document.createElement("option"); o.value = o.textContent = name; $(id).appendChild(o); }
+
+const NUMERIC = ["envs_per_rollout", "rollout_gpus", "learner_gpus", "capacity_slots", "stale_timeout_s",
+                 "rollout_horizon", "n_step", "batch_size", "fill_ticks", "update_ticks", "copy_ticks", "seed"];
+const PLUGIN_FAMILIES = { sampling: [STRATEGIES, "sampling_params"], retention: [RETENTIONS, "retention_params"],
+                          flow_control: [FLOWS, "flow_control_params"] };
+let sim, playing = true;
+
+// Parameter inputs are generated from each chosen plugin's declared params, so
+// the GUI cannot name a parameter the code does not have.
+function renderParams(preset = null) {
+  const host = $("params");
+  const previous = new Map([...host.querySelectorAll("input")].map(input => [input.dataset.plugin + input.id, input.value]));
+  host.innerHTML = "";
+  for (const [knob, [family]] of Object.entries(PLUGIN_FAMILIES)) {
+    const plugin = family[$(knob).value];
+    if (!plugin) continue;                    // an unknown name shows in the reason line, never throws
+    for (const [name, def] of Object.entries(plugin.params)) {
+      const label = document.createElement("label");
+      label.innerHTML = `${$(knob).value}.${name} <input id="param_${knob}_${name}" type="number" value="${def}" step="${Number.isInteger(def) ? 1 : 0.1}">`;
+      host.appendChild(label);
+      const input = label.querySelector("input"), pluginName = $(knob).value;
+      input.dataset.plugin = pluginName;
+      input.value = preset ? (preset[`${knob}_params`]?.[name] ?? def) : (previous.get(pluginName + input.id) ?? def);
+      input.onchange = reset;
+    }
+  }
+}
+function cfgFromUI() {
+  const perDraw = $("granularity").value === "window";
+  const cfg = { granularity: $("granularity").value, sampling: $("sampling").value, retention: $("retention").value,
+                flow_control: $("flow_control").value, learner_read: $("learner_read").value,
+                claim_locality: $("claim_locality").value, window_mode: $("window_mode").value,
+                policy_surrogate: $("policy_surrogate").value,
+                recurrent: perDraw && $("recurrent").checked ? { seq_length: +$("seq_length").value, burn_in: +$("burn_in").value,
+                  stride: +$("stride").value, state_init: $("state_init").value } : null,
+                learner_batch_slots: perDraw ? undefined : +$("learner_batch_slots").value,
+                min_complete_slots: perDraw ? +$("min_complete_slots").value : undefined };
+  for (const k of NUMERIC) cfg[k] = +$(k).value;
+  for (const [knob, [family, key]] of Object.entries(PLUGIN_FAMILIES)) {
+    cfg[key] = {};
+    const plugin = family[$(knob).value];
+    if (plugin) for (const name of Object.keys(plugin.params)) cfg[key][name] = +$(`param_${knob}_${name}`).value;
+  }
+  return cfg;
+}
+// Choices with no legal completion at this granularity / read mode are greyed;
+// refused-but-completable ones stay selectable with check_composition's reason
+// as marker and tooltip, and the reason line names what to change next.
+function greyOut() {
+  const base = cfgFromUI();
+  const reasons = optionReasons(base), disabled = disabledOptions(base);
+  for (const knob of Object.keys(PLUGIN_FAMILIES)) {
+    for (const opt of $(knob).options) {
+      const reason = reasons[knob][opt.value];
+      opt.disabled = disabled[knob].includes(opt.value);
+      opt.title = reason || "";
+      opt.textContent = reason ? `${opt.value}  ✗` : opt.value;
+    }
+  }
+  const reason = checkComposition(base);
+  const spelled = Object.entries(PLUGIN_FAMILIES).map(([knob, [, key]]) => `algo_cfg.replay.${knob}: ${callForm(base[knob], base[key])}`);
+  spelled.unshift(`buffer.window_mode: ${base.window_mode}`);
+  $("reason").textContent = reason ? `check_composition: ${reason}` : spelled.join("   ");
+  $("reason").style.color = reason ? "#f85149" : "#7ee787";
+  const perDraw = base.granularity === "window";
+  $("lbl_learner_batch_slots").classList.toggle("hidden", perDraw);
+  $("lbl_min_complete_slots").classList.toggle("hidden", !perDraw);
+  $("lbl_policy_surrogate").classList.toggle("hidden", perDraw);
+  for (const id of ["n_step", "batch_size", "recurrent"]) $(id).disabled = !perDraw;
+  for (const id of ["seq_length", "burn_in", "stride", "state_init"])
+    $(id).disabled = !perDraw || !$("recurrent").checked;
+}
+// The consumer's granularity comes with the algorithm's default strategy and
+// intake field, as uiSelect() encodes; the other family's strategies grey out.
+function onGranularity() {
+  const next = uiSelect(cfgFromUI(), "granularity", $("granularity").value);
+  $("sampling").value = next.sampling;
+  $("window_mode").value = next.window_mode ?? "default";
+  if (next.min_complete_slots !== undefined) $("min_complete_slots").value = next.min_complete_slots;
+  if (next.learner_batch_slots !== undefined) $("learner_batch_slots").value = next.learner_batch_slots;
+  reset();
+}
+function reset() {
+  renderParams();
+  try { greyOut(); sim = makeSim(cfgFromUI()); $("metrics").style.color = ""; }
+  catch (e) {
+    sim = null;
+    $("metrics").style.color = "#f85149";
+    $("metrics").textContent = e.message;
+    $("reason").textContent = e.message;
+    $("reason").style.color = "#f85149";
+    $("window_explanation").textContent = "Choose a valid configuration to run the model.";
+    $("logical_panel").classList.add("hidden");
+    for (const canvas of [grid, chart]) canvas.clearRect(0, 0, canvas.canvas.width, canvas.canvas.height);
+    for (const id of ["join_worker", "drop_worker", "restart_worker"]) $(id).disabled = true;
+  }
+}
+$("reset").onclick = reset;
+for (const name of Object.keys(PRESETS)) {
+  const option = document.createElement("option"); option.value = option.textContent = name; $("preset").appendChild(option);
+}
+$("preset").onchange = () => {
+  const cfg = { ...window.DexScaleDataViz.PARAM_DEFAULTS, ...PRESETS[$("preset").value] };
+  for (const key of [...NUMERIC, "granularity", "sampling", "retention", "flow_control", "learner_read", "claim_locality", "window_mode", "policy_surrogate", "learner_batch_slots", "min_complete_slots"])
+    if (cfg[key] !== undefined) $(key).value = cfg[key];
+  $("recurrent").checked = !!cfg.recurrent;
+  if (cfg.recurrent) {
+    for (const key of ["seq_length", "burn_in", "state_init"]) $(key).value = cfg.recurrent[key];
+    $("stride").value = cfg.recurrent.stride ?? cfg.recurrent.seq_length;
+  }
+  renderParams(cfg);
+  reset();
+};
+$("join_worker").onclick = () => { if (sim) sim.joinWorker(+$("worker_width").value); };
+$("drop_worker").onclick = () => { if (sim) sim.dropWorker(+$("worker_id").value); };
+$("restart_worker").onclick = () => { if (sim) sim.joinWorker(+$("worker_width").value, +$("worker_id").value); };
+$("playpause").onclick = () => { playing = !playing; $("playpause").textContent = playing ? "⏸ pause" : "▶ play"; };
+const manualStep = n => { if (playing) $("playpause").onclick(); if (sim) for (let i = 0; i < n; i++) sim.step(); };
+$("step1").onclick = () => manualStep(1);
+$("step10").onclick = () => manualStep(10);
+const manualStepBack = n => {           // deterministic replay from tick 0
+  if (playing) $("playpause").onclick();
+  if (!sim) return;
+  const target = Math.max(0, sim.tick - n);
+  const events = sim.events.filter(event => event.tick <= target);
+  sim = makeSim(cfgFromUI());
+  for (let tick = 0; tick <= target; tick++) {
+    for (const event of events.filter(event => event.tick === tick)) {
+      if (event.action === "join") sim.joinWorker(event.width, event.id);
+      else sim.dropWorker(event.id);
+    }
+    if (tick < target) sim.step();
+  }
+};
+$("back1").onclick = () => manualStepBack(1);
+$("back10").onclick = () => manualStepBack(10);
+for (const id of [...NUMERIC, "learner_batch_slots", "min_complete_slots", "sampling", "retention", "flow_control",
+                  "learner_read", "claim_locality", "window_mode", "policy_surrogate", "recurrent", "seq_length", "burn_in", "stride", "state_init"])
+  $(id).onchange = reset;
+$("granularity").onchange = onGranularity;
+
+function drawGrid() {
+  const { blocks, workers, learner, cfg, version } = sim;
+  const perCol = Math.min(blocks.length, 40), cols = Math.ceil(blocks.length / perCol);
+  const bh = Math.max(8, Math.floor(560 / perCol) - 3), bw = cols > 2 ? 64 : 120;
+  const agentsX = 10 + cols * (bw + 10) + 16, width = agentsX + 410, height = Math.max(30 + perCol * (bh + 3), 80 + workers.length * 22);
+  if ($("grid").width !== width) $("grid").width = width;
+  if ($("grid").height !== height) $("grid").height = height;
+  grid.clearRect(0, 0, width, height);
+  grid.fillStyle = "#7d8590"; grid.font = "10px ui-monospace";
+  grid.fillText(`slot 0 (low addr) · block = ${sim.block} slots`, 10, 12);
+  const maxAge = Math.max(4, ...blocks.filter(x => x.status === COMPLETE).map(x => version - x.version));
+  blocks.forEach((b, i) => {
+    const col = Math.floor(i / perCol), row = i % perCol, x = 10 + col * (bw + 10), y = 18 + row * (bh + 3);
+    let fill = "#3d434b";
+    if (b.status === FILLING) fill = workerHue(b.worker);
+    if (b.status === COMPLETE) { const age = Math.min((version - b.version) / maxAge, 1); fill = `hsl(${130 - age * 100} 55% ${42 - age * 12}%)`; }
+    if (b.lease > 0) fill = "#d29922";
+    grid.fillStyle = fill; grid.fillRect(x, y, bw, bh);
+    if (sim.perDraw && b.heat && b.status !== EMPTY) {
+      const T = cfg.rollout_horizon, cw = bw / T, sh = Math.max(bh * 0.28, 3), hmax = Math.max(...b.heat, 1);
+      for (let t = 0; t < T; t++) if (b.heat[t]) {
+        grid.fillStyle = `rgba(255,255,255,${0.15 + 0.55 * b.heat[t] / hmax})`;
+        grid.fillRect(x + t * cw, y + bh - sh, Math.max(cw - 0.5, 1), sh);
+      }
+    }
+    if (cfg.learner_gpus > 1 && b.id % (sim.nBlocks / cfg.learner_gpus) === 0) { grid.strokeStyle = "#58a6ff"; grid.strokeRect(x - 1.5, y - 1.5, bw + 3, 1); }
+    if (b.status === FILLING) { grid.fillStyle = "rgba(255,255,255,.85)"; grid.fillRect(x, y + bh - 3, bw * (b.fill / cfg.fill_ticks), 3); }
+    if (bh >= 12 && b.status !== EMPTY) {
+      grid.fillStyle = "rgba(0,0,0,.6)"; grid.font = "10px ui-monospace";
+      grid.fillText(`B${b.id} v${b.version}${b.tail ? ` tail ${b.tail}` : b.times_trained > 0 ? ` ×${b.times_trained}` : ""}`, x + 3, y + bh - 3);
+    }
+  });
+  if ($("showMutex").checked && sim.selectEvent && sim.tick - sim.selectEvent.tick <= 1) {
+    grid.strokeStyle = "rgba(88,166,255,0.9)"; grid.lineWidth = 1.5;
+    for (const id of sim.selectEvent.pool) {
+      const col = Math.floor(id / perCol), row = id % perCol;
+      grid.strokeRect(10 + col * (bw + 10) + 0.75, 18 + row * (bh + 3) + 0.75, bw - 1.5, bh - 1.5);
+    }
+    grid.lineWidth = 1;
+  }
+  if (sim.perDraw) {
+    const T = cfg.rollout_horizon;
+    for (const a of sim.lastAnchors) {
+      const age = sim.tick - a.tick; if (age > 4) continue;
+      const col = Math.floor(a.id / perCol), row = a.id % perCol, x = 10 + col * (bw + 10), y = 18 + row * (bh + 3), cw = bw / T;
+      grid.fillStyle = `rgba(255,180,60,${0.9 - age * 0.18})`; grid.fillRect(x + a.t * cw, y, Math.max(Math.min(a.length, T - a.t) * cw - 0.5, 1.5), bh);
+    }
+  }
+  grid.font = "12px ui-monospace";
+  workers.forEach((w, i) => {
+    const y = 22 + i * 22;
+    grid.fillStyle = workerHue(i); grid.fillRect(agentsX, y - 10, 12, 12);
+    grid.fillStyle = "#d8dee6";
+    // The writer stamps the newest version it synced at claim (the horizon boundary).
+    grid.fillText(!w.alive ? `worker ${i} dropped (inc ${w.incarnation})`
+      : `worker ${i} ×${w.width} blocks · ${w.claim ? `filling v${w.version}` : "waiting"}${w.tails.length ? ` · ${w.tails.length} tails` : ""}`, agentsX + 18, y);
+  });
+  const ly = 22 + workers.length * 22 + 8, busy = learner.batch || learner.training, L_n = cfg.learner_gpus;
+  grid.fillStyle = busy ? "#d29922" : "#7d8590"; grid.fillRect(agentsX, ly - 10, 12, 12);
+  grid.fillStyle = "#d8dee6";
+  // "training on vA…vB" = the versions stamped on the ACQUIRED rounds (their gap to
+  // the published version is the `stale` column); "publishing vN" = the learner's own.
+  const acq = sim.acquisitions.at(-1);
+  const onV = acq ? (Math.min(...acq.versions) === Math.max(...acq.versions) ? `v${acq.versions[0]}`
+                                                                             : `v${Math.min(...acq.versions)}…v${Math.max(...acq.versions)}`) : "";
+  let text = `learner×${L_n} waiting (publishing v${version})`;
+  if (busy) text = learner.batch && learner.copyLeft > 0 ? `learner×${L_n} copying ${onV} (${learner.copyLeft}t, slots leased)`
+                                                        : `learner×${L_n} training on ${onV}${learner.training && !learner.batch ? " (copy)" : ""}, publishing v${version}`;
+  else if (sim.perDraw && sim.table.count(COMPLETE) * sim.block < cfg.min_complete_slots)
+    text = `learner×${L_n} warming up (${sim.table.count(COMPLETE) * sim.block}/${cfg.min_complete_slots} complete slots)`;
+  else if (cfg.flow_control !== "NoFlowControl") text = `learner×${L_n} GATED by ${cfg.flow_control}`;
+  grid.fillText(text, agentsX + 18, ly);
+}
+function drawChart() {
+  const W = chart.canvas.width, H = chart.canvas.height;
+  chart.clearRect(0, 0, W, H);
+  const ymax = sim.nBlocks;
+  chart.strokeStyle = "#2b3138"; chart.strokeRect(0.5, 0.5, W - 1, H - 1);
+  for (const [data, color] of [[sim.metrics.gap, "#f85149"], [sim.metrics.backlog, "#58a6ff"]]) {
+    const d = data.slice(-1200);
+    chart.strokeStyle = color; chart.beginPath();
+    d.forEach((v, i) => { const x = 14 + (i / 1200) * (W - 24), y = (H - 12) - (v / ymax) * (H - 40); i ? chart.lineTo(x, y) : chart.moveTo(x, y); });
+    chart.stroke();
+  }
+  chart.font = "12px ui-monospace";
+  chart.fillStyle = "#f85149"; chart.fillText("consumed-batch version gap", 20, 18);
+  chart.fillStyle = "#58a6ff"; chart.fillText("complete backlog (reads)", 240, 18);
+}
+function drawMetrics() {
+  const st = sim.stats(0.5), c = sim.table.counters;
+  const fmt = (v, f) => Number.isFinite(v) ? f(v) : "—";
+  // Labelled with the learner's Perf/* keys (docs/data_plane_metrics.md) so a
+  // symptom in W&B maps straight to a knob interaction here. resident_gap_max
+  // (pool reach: oldest round still held, read or not) and pool_fill are derived
+  // from live table state, same as the learner computes them.
+  const completeBlocks = sim.table.blocks.filter(b => b.status === COMPLETE);
+  const residentGap = completeBlocks.length ? sim.version - Math.min(...completeBlocks.map(b => b.version)) : NaN;
+  const shardComplete = Array.from({ length: sim.cfg.learner_gpus }, (_, shard) =>
+    completeBlocks.filter(block => block.shard === shard).length * sim.block);
+  const poolFill = sim.perDraw ? Math.min(...shardComplete) / sim.cfg.min_complete_slots : NaN;
+  const lastGap = sim.acquisitions.length ? sim.learner.lastGap : NaN;
+  $("metrics").innerHTML =
+    `<span>tick <b>${sim.tick}</b></span><span title="Perf/policy_version">version <b>v${sim.version}</b></span><span>updates <b>${sim.learner.updates}</b></span>` +
+    `<span title="maximum anchor/batch staleness in the last draw">Perf/version_gap_max <b>${fmt(lastGap, v => v.toFixed(0))}</b></span>` +
+    `<span title="pool reach: oldest round still held, read or not">Perf/resident_gap_max <b>${fmt(residentGap, v => v.toFixed(0))}</b></span>` +
+    (sim.perDraw ? `<span title="minimum across learner shards: local complete_slots / min_complete_slots">min Perf/pool_fill <b>${fmt(poolFill, v => v.toFixed(2))}</b></span>` : "") +
+    `<span title="mean complete backlog over the second half of the simulated run">mean backlog <b>${fmt(st.backlog, v => v.toFixed(1))}</b></span>` +
+    `<span title="fraction of rollout workers with no claimable unit (writer backpressure; ~inverse of Perf/writers_filling_fraction)">writers waiting <b>${fmt(st.workerBlocked, v => (v * 100).toFixed(0) + "%")}</b></span>` +
+    `<span title="simulated idle-tick fraction over the second half of the run; not an iteration wall-clock measurement">mean learner idle <b>${fmt(st.learnerIdle, v => (v * 100).toFixed(0) + "%")}</b></span>` +
+    `<span>discarded unread slots <b>${c.discarded_unread * sim.block}</b></span><span title="accounted window rows / claimed nominal transitions, including unfinished or abandoned claims">Perf/replay_ratio <b>${fmt(st.utd, v => v.toFixed(2))}</b></span>` +
+    (sim.perDraw ? `<span title="loss-bearing draw rows / claimed nominal rows; repeated draws count repeatedly">loss / claimed <b>${fmt(st.lossRatio, v => v.toFixed(2))}</b></span>` : "") +
+    `<span>claim_seq <b>${c.next_claim_seq}</b>${sim.cfg.learner_read === "copy_out" && sim.cfg.retention === "RecycleOldest" ? ` cursor <b>${c.cursor}</b>` : ""}</span>` +
+    (sim.perDraw ? `<span>draw = <b>${sim.anchorsPerDraw.toLocaleString()}</b> anchors × W${sim.cfg.window}</span>`
+                 : `<span>read = <b>${sim.readBlocks}</b> blocks (${sim.cfg.learner_batch_slots} slots × T${sim.cfg.rollout_horizon})</span>`) +
+    (st.copyTicks ? `<span>copy <b>${st.copyTicks}</b>t (${(st.copyFrac * 100).toFixed(0)}% of cycle)</span>` : "");
+}
+
+function drawWindowMode() {
+  const { cfg, spec } = sim, T = cfg.rollout_horizon;
+  const eligible = sim.eligibleWindows().length * sim.block;
+  const mainRows = sim.table.count(COMPLETE) * sim.block * T;
+  let description;
+  if (!sim.perDraw) description = `PPO whole-horizon reads use the default slot path; policy_surrogate: ${cfg.policy_surrogate}. Noncontiguous selected blocks remain valid copy-out sources.`;
+  else if (cfg.window_mode === "default") {
+    const starts = Math.max(0, Math.floor((T - spec.span) / spec.stride) + 1);
+    description = `Windows stay within each slot. ${starts} legal start(s) per environment per complete slot. ` +
+      `Rows needing context beyond the slot are excluded. Required span: ${spec.span} = burn-in ${spec.burn} + loss ${spec.loss} + future ${cfg.n_step}.`;
+  } else if (cfg.window_mode === "trailing") {
+    description = `All ${T} main rows can be loss anchors after publication. The slot stays FILLING for ${cfg.n_step} subsequent steps. ` +
+      `Pending slots are heartbeated while their worker waits; worker death reclaims unfinished slots after stale_timeout_s.`;
+    description += `<pre>TensorSpec.trailing_steps (derived by SAC/TD3):\n` +
+      `actor + critic bootstrap input keys: ${cfg.n_step} each — shared keys stored once\n` +
+      `reward, terminated, truncated: ${Math.max(0, cfg.n_step - 1)}\n` +
+      `stored entropy fields, when enabled: ${Math.max(0, cfg.n_step - 1)}\n` +
+      `action and unrelated observation fields: 0\n` +
+      `bootstrap input storage: T + n_step = ${T + cfg.n_step} rows (${((T + cfg.n_step) / T).toFixed(2)}× T per declared input)</pre>`;
+  } else if (cfg.window_mode === "logical") {
+    description = `Windows follow worker-incarnation/environment streams across physical slots. Main payloads are stored once. ` +
+      `Every participating block is validated and leased together, through GPU copy completion. Restarts and missing fragments break continuity. ` +
+      `Current host limit: one learner shard per node. Required span: ${spec.span}, start stride: ${spec.stride}.`;
+  }
+  $("window_explanation").innerHTML = `<b>buffer.window_mode: ${cfg.window_mode}</b><br>${description}` +
+    (sim.perDraw ? `<div class="sub">Currently drawable anchor positions: ${eligible.toLocaleString()} · complete main rows: ${mainRows.toLocaleString()}. ` +
+      `Active leases can temporarily exclude positions. Eligibility does not guarantee a draw before eviction.</div>` : "");
+  $("logical_panel").classList.toggle("hidden", !sim.logical);
+  if (sim.logical) {
+    let html = "";
+    for (const [key, ring] of sim.logical.rings) {
+      const [id, incarnation, group] = key.split(":");
+      const entries = [...ring.entries()].sort((a, b) => a[0] - b[0]);
+      html += `<div class="ring"><strong>worker ${id} · inc ${incarnation} · env group ${group}</strong>`;
+      entries.forEach(([step, { block, claim }], i) => {
+        if (i) html += entries[i - 1][0] + 1 === step ? " → " : '<span class="gap"> … missing … </span>';
+        html += `<span class="fragment${block.lease ? " leased" : ""}" title="physical block ${block.id}, claim ${claim}; steps ${step * T}…${(step + 1) * T - 1}">` +
+          `t${step * T} → B${block.id} · claim ${claim}</span>`;
+      });
+      html += "</div>";
+    }
+    $("logical_rings").innerHTML = html || "Waiting for complete fragments; no partial window is leased.";
+  }
+  const workerOptions = sim.workers.map(w => `<option value="${w.id}">worker ${w.id} · inc ${w.incarnation}${w.alive ? "" : " (dropped)"}</option>`).join("");
+  if ($("worker_id").innerHTML !== workerOptions) {
+    const selected = $("worker_id").value;
+    $("worker_id").innerHTML = workerOptions;
+    if (selected) $("worker_id").value = selected;
+  }
+  const selectedWorker = sim.workers[+$("worker_id").value];
+  const widthFits = cfg.capacity_slots % (cfg.envs_per_rollout * +$("worker_width").value) === 0;
+  $("join_worker").disabled = !widthFits;
+  $("join_worker").title = widthFits ? "" : "A writer's claim width must divide capacity_slots.";
+  $("drop_worker").disabled = !selectedWorker?.alive;
+  $("restart_worker").disabled = !!selectedWorker?.alive || !widthFits;
+  $("restart_worker").title = $("join_worker").title;
+}
+
+$("preset").dispatchEvent(new Event("change"));
+(function frame() {
+  if (sim) { if (playing) for (let i = 0; i < +$("speed").value; i++) sim.step(); drawGrid(); drawChart(); drawMetrics(); drawWindowMode(); }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

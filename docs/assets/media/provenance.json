@@ -1,0 +1,107 @@
+{
+  "schema_version": 2,
+  "description": "Selected project website media, copied byte-for-byte without editing or retiming.",
+  "source": {
+    "format": "published-site",
+    "attribution": "Media authored by NVIDIA for the DexScale paper",
+    "git": {
+      "commit": "28adfb4ec2ce4eeff4c6912801f43b2cefd69c34",
+      "source_directory": "public",
+      "dirty": false
+    },
+    "metadata_files": {
+      "index.html": "8c21531c12faa9cbb9e339f12e9f26b77698cddd8139c1b017952667de9cb61d",
+      "app.js": "a4a88fa646f37692f2ba4f5785fde1c9d5edb1e3a43ecc04eca79ff8e2a1935b"
+    },
+    "content_sha256": "aa80091bf82af816aced628e897a49290f4c58e2d30e791d972540fccfd04ab0"
+  },
+  "assets": [
+    {
+      "file": "film.mp4",
+      "source": "media/film.mp4",
+      "clip": "film",
+      "notes": "DexScale: A Disaggregated, Live-Editable Framework for Continual Robot Learning at Scale. Overview Video · 3:36",
+      "sha256": "88e8544a140dbbc02a6e19c93da7c73069a5f31d7186cda9813bdbd550320f75",
+      "bytes": 98916177
+    },
+    {
+      "file": "film.webp",
+      "source": "media/film.webp",
+      "clip": "film",
+      "notes": "DexScale: A Disaggregated, Live-Editable Framework for Continual Robot Learning at Scale. Overview Video · 3:36",
+      "sha256": "f8d4a0ead35d1babadf08ddb6fbfb7e693675be47ee59511f76f12aefa2c789f",
+      "bytes": 215482
+    },
+    {
+      "file": "dashboard.mp4",
+      "source": "media/dashboard.mp4",
+      "clip": "dashboard",
+      "notes": "Inside the DexScale fleet",
+      "sha256": "8434c9e31080722fc7fde15d9ea79bca2fbcf2760188d1eccd2fa024232423da",
+      "bytes": 4762409
+    },
+    {
+      "file": "dashboard.webp",
+      "source": "media/dashboard.webp",
+      "clip": "dashboard",
+      "notes": "Inside the DexScale fleet",
+      "sha256": "2538be58ac25a3a5e863c8f0a7e71a940d0de89df1025cffc30167f72bde3660",
+      "bytes": 155980
+    },
+    {
+      "file": "rizon-physx-v4.mp4",
+      "source": "media/rizon-physx-v4.mp4",
+      "clip": "rizon-physx-v4",
+      "notes": "Rizon–Sharpa Lift. Recorded Rizon–Sharpa policy in PhysX simulation",
+      "sha256": "6fe1f422bf4e16c4f5c05911ab289875b45e19eebe8e0e538f897521ef913d3f",
+      "bytes": 1405032
+    },
+    {
+      "file": "rizon-physx-v4.webp",
+      "source": "media/rizon-physx-v4.webp",
+      "clip": "rizon-physx-v4",
+      "notes": "Rizon–Sharpa Lift. Recorded Rizon–Sharpa policy in PhysX simulation",
+      "sha256": "0c107ce86d5cccd9968e5773e48de918896e577a564f431a7930b5b14a0ae9a3",
+      "bytes": 67284
+    },
+    {
+      "file": "rizon-newton.mp4",
+      "source": "media/rizon-newton.mp4",
+      "clip": "rizon-newton",
+      "notes": "Rizon–Sharpa Lift — Newton. Recorded Rizon–Sharpa lifting teacher",
+      "sha256": "0de307befbc6ad67099f2ded2b442f7d7f9c34fe27cc0fea5808e9a9446f4c50",
+      "bytes": 1625270
+    },
+    {
+      "file": "rizon-newton.webp",
+      "source": "media/rizon-newton.webp",
+      "clip": "rizon-newton",
+      "notes": "Rizon–Sharpa Lift — Newton. Recorded Rizon–Sharpa lifting teacher",
+      "sha256": "37106ec7db5c035f3093c74d9668688298e1f805e54973d3d8ea263605c85dfa",
+      "bytes": 127218
+    },
+    {
+      "file": "live-edit.mp4",
+      "source": "media/live-edit.mp4",
+      "clip": "live-edit",
+      "notes": "One live-edit example: Box Carry reward refinement. Box Carry workflow · the later policy is shown after further training",
+      "sha256": "7cfaec6b8a6eee37b66add3b651924aff6b6b0d847081512b0f0c2eca9a75aea",
+      "bytes": 2552924
+    },
+    {
+      "file": "live-edit.webp",
+      "source": "media/live-edit.webp",
+      "clip": "live-edit",
+      "notes": "One live-edit example: Box Carry reward refinement. Box Carry workflow · the later policy is shown after further training",
+      "sha256": "b9ae36d2aff17f9a5163b1dcb76b05484de6e80662f56a0294bc488f138acb5e",
+      "bytes": 100060
+    },
+    {
+      "file": "MUSIC_CREDIT.txt",
+      "source": "media/MUSIC_CREDIT.txt",
+      "notes": "Display the supplied attribution beside the overview player.",
+      "sha256": "bfd3ca5a2812c27781ce209a07035cf1d0ec2b11167545117c5624bf75c50026",
+      "bytes": 324
+    }
+  ]
+}

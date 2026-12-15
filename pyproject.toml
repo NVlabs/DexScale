@@ -1,0 +1,193 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dexscale"
+dynamic = ["version"]
+description = "Scalable distributed computing framework for Isaac Sim workloads with GPU-accelerated shared memory"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LicenseRef-NVIDIA AND BSD-3-Clause"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY.md", "licenses/isaaclab/LICENSE"]
+authors = [
+    {name = "NVIDIA Corporation", email = "dex@nvidia.com"},
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Distributed Computing",
+]
+dependencies = [
+    "psutil>=5.9.0",
+    "requests>=2.31.0",
+    "flask>=3.0.0",
+    "torch>=2.0.0",
+    "posix-ipc>=1.1.0",
+    "nvidia-ml-py>=12.0.0",
+    "pydantic>=2.0.0",
+    "rich>=13.0.0",
+    "numpy",
+    "PyYAML",
+    "gymnasium",
+]
+
+[project.scripts]
+dex_scale = "dex_scale.cli:main"
+dex_scale_sim_worker = "dex_scale.runners.sim_worker:main"
+dex_scale_server = "dex_scale.runners.server:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "pytest-xdist>=3.5.0",
+    "pytest-timeout>=2.3.0",
+    "black>=23.0.0",
+    "ruff>=0.1.0",
+    "mypy>=1.5.0",
+    "types-requests>=2.31.0",
+    "types-psutil>=5.9.0",
+]
+docs = [
+    "sphinx>=7,<9",
+    "sphinx-book-theme>=1.1,<2",
+    "myst-parser>=4,<5",
+    "sphinx-copybutton>=0.5,<1",
+    "sphinx-design>=0.6,<1",
+    "sphinx-autobuild>=2024.10.3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dex_scale"]
+
+[tool.hatch.version]
+path = "src/dex_scale/__init__.py"
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "pytest-xdist>=3.5.0",
+    "pytest-timeout>=2.3.0",
+    "black>=23.0.0",
+    "ruff>=0.1.0",
+    "mypy>=1.5.0",
+]
+
+[tool.black]
+line-length = 120
+target-version = ['py310', 'py311']
+include = '\.pyi?$'
+extend-exclude = '''
+/(
+  # directories
+  \.eggs
+  | \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | build
+  | dist
+)/
+'''
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+select = [
+    "E",  # pycodestyle errors
+    "W",  # pycodestyle warnings
+    "F",  # pyflakes
+    "I",  # isort
+    "B",  # flake8-bugbear
+    "C4", # flake8-comprehensions
+    "UP", # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by black)
+    "B008",  # do not perform function calls in argument defaults
+    "C901",  # too complex
+]
+
+[tool.ruff.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_no_return = true
+warn_unreachable = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+module = [
+    "psutil.*",
+    "flask.*",
+]
+ignore_missing_imports = true
+
+# Parallelism is opt-in rather than an addopts default: the integration tests
+# bind a fixed server port and share GPUs, so they must stay serial. For the
+# everyday loop use:
+#     pytest tests/ -m "not integration and not slow" -n 8
+[tool.pytest.ini_options]
+minversion = "7.0"
+addopts = "-ra -q --strict-markers"
+# Every wait in the suite (barrier, session attach, orchestrator start) is otherwise bounded
+# only by the deadline logic under test: a broken deadline hangs the run instead of failing it.
+# The ceiling below only bites where pytest-timeout is actually loaded: a dev venv that installed
+# the [dev] extra with plugin autoload on. It is NOT enforced in test:mr -- the workspace template
+# sets PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 and install_packages.py installs without the extra, so
+# there the job's own 30 min timeout is the real guard and a never-expiring deadline still hangs
+# the job. The marker below stays registered either way so --strict-markers collection succeeds.
+timeout = 120
+markers = [
+    "integration: full-loop tests that launch real training infrastructure",
+    "slow: long-running tests excluded from quick local runs",
+    "http: tests exercising the HTTP path-management endpoints",
+    "replay_buffer: the replay-buffer feature set (slot host, plugins, GPU backing, config surface); scripts/test_replay_buffer.sh",
+    "gpu: needs CUDA (the replay_buffer GPU tier)",
+    "timeout: per-test wall-clock ceiling in seconds (pytest-timeout); inert when the plugin is not loaded",
+]
+filterwarnings = [
+    # dex-rl's omegaconf resolver registration: a third-party deprecation we
+    # cannot act on here, kept out of the fast set so a new warning is visible.
+    "ignore:register_new_resolver\\(\\) is deprecated:UserWarning",
+]
+testpaths = [
+    "tests",
+]
+pythonpath = [
+    "src"
+]
+
+[tool.coverage.run]
+source = ["src"]
+omit = [
+    "*/tests/*",
+    "*/__pycache__/*",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]

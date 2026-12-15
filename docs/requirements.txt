@@ -1,0 +1,12 @@
+# Documentation tooling only; no simulator, Torch or dex-rl installation needed.
+sphinx==8.2.3
+sphinx-book-theme==1.1.4
+myst-parser==4.0.1
+sphinx-copybutton==0.5.2
+sphinx-design==0.6.1
+sphinx-autobuild==2024.10.3
+# The CLI reference is checked against the actual parser.
+pydantic>=2.0,<3
+requests>=2.31,<3
+rich>=13,<15
+psutil>=5.9,<8

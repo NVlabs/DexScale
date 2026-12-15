@@ -1,0 +1,16 @@
+{% extends "!layout.html" %}
+{% block extrahead %}
+{{ super() }}
+{% set share_title = project ~ " Documentation" if pagename == root_doc else title|striptags ~ " — " ~ project ~ " Documentation" %}
+<meta name="description" content="{{ dex_description|e }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ project|e }} Documentation">
+<meta property="og:title" content="{{ share_title|e }}">
+<meta property="og:description" content="{{ dex_description|e }}">
+<meta name="twitter:title" content="{{ share_title|e }}">
+<meta name="twitter:description" content="{{ dex_description|e }}">
+{% if pageurl %}
+<meta property="og:url" content="{{ pageurl|e }}">
+{% endif %}
+<meta name="twitter:card" content="summary">
+{% endblock %}

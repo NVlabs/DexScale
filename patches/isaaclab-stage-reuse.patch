@@ -1,0 +1,3338 @@
+diff --git a/source/isaaclab/isaaclab/assets/articulation/ordering_resolvers.py b/source/isaaclab/isaaclab/assets/articulation/ordering_resolvers.py
+index e03866df0..f0e7396c6 100644
+--- a/source/isaaclab/isaaclab/assets/articulation/ordering_resolvers.py
++++ b/source/isaaclab/isaaclab/assets/articulation/ordering_resolvers.py
+@@ -21,6 +21,8 @@ from .ordering import (
+ if TYPE_CHECKING:
+     from pxr import Sdf, Usd
+ 
++    from ...sim import SimulationContext
++    from ...sim.simulation_context import ArticulationOrderingKey
+     from .base_articulation import BaseArticulation
+ 
+ logger = logging.getLogger(__name__)
+@@ -472,6 +474,32 @@ def _get_names_from_newton_usd_builder(
+             return None
+         source_articulation_path = _get_prim_path_string(source_root_matches[0][0])
+ 
++    from isaaclab.sim import SimulationContext  # noqa: PLC0415
++
++    sim = SimulationContext.instance()
++    cache_key = None
++    if (
++        sim is not None
++        and sim.cfg.enable_stage_reuse
++        and stage is sim.stage
++        and bodies_follow_joint_ordering
++        and stage.GetPrimAtPath(source_articulation_path).IsValid()
++    ):
++        from isaaclab.sim.simulation_context import ArticulationOrderingKey  # noqa: PLC0415
++
++        cache_key = ArticulationOrderingKey(
++            source_path=source_asset_path,
++            articulation_root_path=source_articulation_path,
++            convention={"bfs": "physx", "dfs": "mjwarp"}[joint_ordering],
++            backend_name=articulation.__backend_name__,
++            backend_joint_names=_JOINT_KIND.get_backend_names(articulation),
++            backend_body_names=_BODY_KIND.get_backend_names(articulation),
++            num_instances=articulation.num_instances,
++        )
++        cached_names = sim.get_articulation_ordering_names(cache_key)
++        if cached_names is not None:
++            return {"joint": cached_names[0], "body": cached_names[1]}
++
+     builder = ModelBuilder(up_axis=UsdGeom.GetStageUpAxis(stage))
+     solvers.SolverMuJoCo.register_custom_attributes(builder)
+     builder.add_usd(
+@@ -491,7 +519,8 @@ def _get_names_from_newton_usd_builder(
+         exclude_joint_types=[JointType.FREE, JointType.FIXED],
+     )
+     if not physx_tree_order:
+-        return {"joint": tuple(view.joint_dof_names), "body": tuple(view.link_names)}
++        names = {"joint": tuple(view.joint_dof_names), "body": tuple(view.link_names)}
++        return _retain_ordering_names(sim, cache_key, articulation, names)
+ 
+     # Newton's "bfs" starts at the joint-direction root and visits child links by joint prim path. PhysX roots the
+     # tree at the root-API body, else at the body jointed to the world, else at the graph center, and visits the
+@@ -552,10 +581,25 @@ def _get_names_from_newton_usd_builder(
+     joint_names, body_names = articulation.backend_joint_names, articulation.backend_body_names
+     if {name.split(":")[0] for name in joint_names} - joint_rank.keys() or set(body_names) - body_rank.keys():
+         raise unsupported("some of its joints or bodies are not reached from its root")
+-    return {
++    names = {
+         "joint": tuple(sorted(joint_names, key=lambda name: joint_rank[name.split(":")[0]])),
+         "body": tuple(sorted(body_names, key=body_rank.__getitem__)),
+     }
++    return _retain_ordering_names(sim, cache_key, articulation, names)
++
++
++def _retain_ordering_names(
++    sim: SimulationContext | None,
++    cache_key: ArticulationOrderingKey | None,
++    articulation: BaseArticulation,
++    names: dict[Literal["joint", "body"], tuple[str, ...]],
++) -> dict[Literal["joint", "body"], tuple[str, ...]]:
++    """Retain complete builder names on the simulation context for later stage-reuse wrappers."""
++    if cache_key is not None:
++        complete_names = _get_complete_convention_names_by_kind(articulation, names)
++        if len(complete_names) == 2:
++            sim.cache_articulation_ordering_names(cache_key, complete_names[_JOINT_KIND], complete_names[_BODY_KIND])
++    return names
+ 
+ 
+ def _get_physx_names_from_newton_usd_builder(
+@@ -668,7 +712,8 @@ def _resolve_articulation_convention_name_ordering(
+     authored robot-schema relationships for robot_schema, or a temporary Newton
+     USD view. PhysX discovery uses breadth-first joint ordering and MJWarp
+     discovery uses depth-first ordering. Builder results are cached only when
+-    both joint and body names are complete permutations.
++    both joint and body names are complete permutations. Opt-in stage reuse also
++    retains these name tuples in the simulation context for new wrappers.
+ 
+     Args:
+         articulation: Articulation whose configured source asset is resolved.
+@@ -782,7 +827,9 @@ def get_articulation_name_ordering(
+ 
+     Cross-backend discovery through the temporary Newton USD view requires a
+     source USD readable by the optional Newton and PXR dependencies, and a
+-    complete joint-and-body result is cached per articulation.
++    complete joint-and-body result is cached per articulation. With stage reuse
++    enabled, the simulation context also retains validated name tuples for new
++    wrappers over the same source and backend layout.
+ 
+     The result defines the public axis only; backend views remain in native order.
+ 
+diff --git a/source/isaaclab/isaaclab/assets/asset.py b/source/isaaclab/isaaclab/assets/asset.py
+index 12c7ee6b5..ee1114cb6 100644
+--- a/source/isaaclab/isaaclab/assets/asset.py
++++ b/source/isaaclab/isaaclab/assets/asset.py
+@@ -52,7 +52,9 @@ class Asset:
+             )
+             if not self._prim:
+                 raise RuntimeError(f"Could not spawn prim at path {spawn_path}.")
+-            self.cfg._post_spawn(self.stage)
++            sim = sim_utils.SimulationContext.instance()
++            if sim is None or not sim.is_reusing_stage:
++                self.cfg._post_spawn(self.stage)
+ 
+     @property
+     def prim(self) -> Usd.Prim | None:
+diff --git a/source/isaaclab/isaaclab/assets/asset_base.py b/source/isaaclab/isaaclab/assets/asset_base.py
+index 2ab604145..7c95688d9 100644
+--- a/source/isaaclab/isaaclab/assets/asset_base.py
++++ b/source/isaaclab/isaaclab/assets/asset_base.py
+@@ -104,6 +104,48 @@ class AssetBase(Asset, ABC):
+         """Unsubscribe from the callbacks."""
+         self._clear_callbacks()
+ 
++    def initialize(self) -> None:
++        """Initialize this wrapper against the ready simulation without restarting physics.
++
++        Raises:
++            RuntimeError: If this wrapper was already closed.
++        """
++        if self._is_closed:
++            raise RuntimeError("Cannot initialize a closed asset.")
++        self._initialize_callback(None)
++
++    def close(self) -> None:
++        """Release this wrapper's callbacks and references, preserving stage and physics storage.
++
++        Closing is terminal and idempotent. Arrays borrowed by other owners are not modified.
++        """
++        if getattr(self, "_is_closed", False):
++            return
++        self._clear_callbacks()
++        root_view = getattr(self, "_root_view", None)
++        if root_view is not None:
++            for key, view in tuple(self._physics_manager.views.items()):
++                if view is root_view:
++                    del self._physics_manager.views[key]
++        self._close_impl()
++        sim_ref = getattr(self, "_simulation_context_ref", None)
++        if sim_ref is not None and (sim := sim_ref()) is not None:
++            sim.unregister_environment_view(self)
++        # Drop only this owner's references; do not recurse into borrowed buffers or native state.
++        cfg = {name: self.__dict__[name] for name in ("cfg", "_cfg") if name in self.__dict__}
++        self.__dict__.clear()
++        self.__dict__.update(cfg)
++        self._is_closed = True
++        self._is_initialized = False
++        self._initialize_handle = None
++        self._invalidate_initialize_handle = None
++        self._prim_deletion_handle = None
++        self._debug_vis_handle = None
++
++    def _close_impl(self) -> None:
++        """Release subclass-owned registrations without dispatching simulation STOP."""
++        pass
++
+     """
+     Properties
+     """
+@@ -355,7 +397,12 @@ class AssetBase(Asset, ABC):
+ 
+     def _register_callbacks(self):
+         """Registers physics lifecycle callbacks via the current backend's physics manager."""
+-        physics_mgr_cls = SimulationContext.instance().physics_manager
++        sim = SimulationContext.instance()
++        physics_mgr_cls = sim.physics_manager
++        self._physics_manager = physics_mgr_cls
++        self._simulation_context_ref = weakref.ref(sim)
++        self._is_closed = False
++        sim.register_environment_view(self, order=10)
+ 
+         # note: use weakref on callbacks to ensure that this object can be deleted when its destructor is called.
+         obj_ref = weakref.proxy(self)
+diff --git a/source/isaaclab/isaaclab/cloner/collision_filter.py b/source/isaaclab/isaaclab/cloner/collision_filter.py
+index 3aa00291c..406507a2d 100644
+--- a/source/isaaclab/isaaclab/cloner/collision_filter.py
++++ b/source/isaaclab/isaaclab/cloner/collision_filter.py
+@@ -38,6 +38,13 @@ def filter_collisions(
+         global_paths: Optional global-collider paths.
+ 
+     """
++    from isaaclab.sim import SimulationContext  # noqa: PLC0415
++
++    if (sim := SimulationContext.instance()) is not None and sim.is_reusing_stage:
++        if stage is not sim.stage:
++            raise ValueError("Stage reuse requires the active simulation's USD stage.")
++        return
++
+     # Deferred: importing pxr from the kit-less usd-core wheel before Kit boots corrupts Kit's
+     # own USD runtime. Keeping it in the body means resolving the ``cloner.filter_collisions``
+     # attribute stays pxr-free — only calling it, on a live PhysX stage, pulls pxr in.
+diff --git a/source/isaaclab/isaaclab/cloner/replicate_session.py b/source/isaaclab/isaaclab/cloner/replicate_session.py
+index 6fd92bdb1..e8485a1ce 100644
+--- a/source/isaaclab/isaaclab/cloner/replicate_session.py
++++ b/source/isaaclab/isaaclab/cloner/replicate_session.py
+@@ -80,11 +80,18 @@ def make_valid_clone_combinations(
+ def replicate(plan: ClonePlan, *, replicate_physics: bool = True) -> None:
+     """Execute one topology through its declared clone contexts.
+ 
++    Inside :meth:`SimulationContext.reuse_stage`, the existing native plan is preserved and
++    no backend replication is dispatched.
++
+     Args:
+         plan: The active simulation's topology.
+         replicate_physics: Whether the active physics context performs native replication.
+     """
+     sim = sim_utils.SimulationContext.instance()
++    if sim.is_reusing_stage:
++        if sim.get_clone_plan() is None:
++            raise RuntimeError("Stage reuse requires an existing clone plan before replication.")
++        return
+     if sim.get_clone_plan() is not plan:
+         raise ValueError("replicate() requires the active SimulationContext's ClonePlan.")
+     physics_context = sim.physics_manager.clone_context_type
+@@ -164,7 +171,11 @@ def clone_plan_from_env_0(
+ 
+ 
+ class ReplicateSession:
+-    """Author prototypes before dispatching one shared world topology."""
++    """Author prototypes before dispatching one shared world topology.
++
++    During :meth:`SimulationContext.reuse_stage`, planning assigns the new cfgs' spawn paths
++    while :attr:`plan` remains the retained native plan and dispatch is skipped.
++    """
+ 
+     def __init__(
+         self,
+@@ -192,8 +203,9 @@ class ReplicateSession:
+     def __exit__(self, exc_type, exc_value, traceback) -> None:
+         if exc_type is None:
+             replicate(self.plan, replicate_physics=self._replicate_physics)
+-        else:
+-            sim_utils.SimulationContext.instance().set_clone_plan(None)
++        elif not (sim := sim_utils.SimulationContext.instance()).is_reusing_stage:
++            # A failed reuse keeps the retained plan; the simulation then refuses further reuse.
++            sim.set_clone_plan(None)
+ 
+ 
+ def _prepare_cloning(
+@@ -209,7 +221,12 @@ def _prepare_cloning(
+ ) -> ClonePlan:
+     """Resolve concrete source definitions and prepare their USD authoring context."""
+     sim = sim_utils.SimulationContext.instance()
+-    if sim is None or sim.get_clone_plan() is not None:
++    if sim is None:
++        raise RuntimeError("Clone preparation requires an active SimulationContext.")
++    if sim.is_reusing_stage:
++        if sim.get_clone_plan() is None:
++            raise RuntimeError("Stage reuse requires an existing clone plan before planning.")
++    elif sim.get_clone_plan() is not None:
+         raise RuntimeError("Clone preparation requires a simulation without an existing clone plan.")
+     cfgs = tuple(cfgs)
+     for cfg in cfgs:
+@@ -270,5 +287,9 @@ def _prepare_cloning(
+                 plan.asset_cfgs[index].spawn.spawn_paths = [path]
+         else:
+             spawn.spawn_path = paths[0]
++    if sim.is_reusing_stage:
++        # Planning still resolves the new cfgs' prototype spawn paths. Native views keep
++        # the retained plan and its already-compiled routing.
++        return sim.get_clone_plan()
+     sim.set_clone_plan(plan)
+     return plan
+diff --git a/source/isaaclab/isaaclab/cloner/usd.py b/source/isaaclab/isaaclab/cloner/usd.py
+index 019f50607..478fc1fe5 100644
+--- a/source/isaaclab/isaaclab/cloner/usd.py
++++ b/source/isaaclab/isaaclab/cloner/usd.py
+@@ -42,6 +42,12 @@ def usd_replicate(
+         quaternions: Optional xyzw orientations, shape ``[num_envs, 4]``. Authored only
+             for environment-root destinations.
+     """
++    from isaaclab.sim import SimulationContext  # noqa: PLC0415
++
++    if (sim := SimulationContext.instance()) is not None and sim.is_reusing_stage:
++        if stage is not sim.stage:
++            raise ValueError("Stage reuse requires the active simulation's USD stage.")
++        return
+     # pxr must bind to Kit's USD runtime when Kit is active.
+     from pxr import Gf, Sdf, UsdGeom, Vt  # noqa: PLC0415
+ 
+diff --git a/source/isaaclab/isaaclab/envs/direct_marl_env.py b/source/isaaclab/isaaclab/envs/direct_marl_env.py
+index 2e7179ca8..5890bb3de 100644
+--- a/source/isaaclab/isaaclab/envs/direct_marl_env.py
++++ b/source/isaaclab/isaaclab/envs/direct_marl_env.py
+@@ -98,6 +98,8 @@ class DirectMARLEnv(gym.Env):
+         # create a simulation context to control the simulator
+         if SimulationContext.instance() is None:
+             self.sim: SimulationContext = SimulationContext(self.cfg.sim)
++        elif SimulationContext.instance().is_reusing_stage:
++            self.sim = SimulationContext.instance()
+         else:
+             raise RuntimeError("Simulation context already exists. Cannot create a new one.")
+ 
+@@ -106,7 +108,8 @@ class DirectMARLEnv(gym.Env):
+         try:
+             self._init_sim(render_mode, **kwargs)
+         except Exception:
+-            self.sim.clear_instance()
++            if not self.sim.is_reusing_stage:
++                self.sim.clear_instance()
+             raise
+         self._is_closed = False
+ 
+@@ -148,11 +151,13 @@ class DirectMARLEnv(gym.Env):
+         # create event manager
+         # note: this is needed here (rather than after simulation play) to allow USD-related randomization events
+         #   that must happen before the simulation starts. Example: randomizing mesh scale
++        if self.sim.is_reusing_stage:
++            self.sim.initialize_pending_views()
+         if self.cfg.events:
+             self.event_manager = EventManager(self.cfg.events, self)
+ 
+             # apply USD-related randomization events
+-            if "prestartup" in self.event_manager.available_modes:
++            if not self.sim.is_reusing_stage and "prestartup" in self.event_manager.available_modes:
+                 self.event_manager.apply(mode="prestartup")
+ 
+         self.video_recorders: list[VideoRecorder] = [VideoRecorder(cfg, self) for cfg in self.cfg.video_recorders]
+@@ -165,7 +170,10 @@ class DirectMARLEnv(gym.Env):
+             # since the reset can trigger callbacks which use the stage,
+             # we need to set the stage context here
+             with use_stage(self.sim.stage):
+-                self.sim.reset()
++                if self.sim.is_reusing_stage:
++                    self.sim.initialize_pending_views()
++                else:
++                    self.sim.reset()
+             # update scene to pre populate data buffers for assets and sensors.
+             # this is needed for the observation manager to get valid tensors for initialization.
+             # this shouldn't cause an issue since later on, users do a reset over all the environments
+@@ -175,6 +183,7 @@ class DirectMARLEnv(gym.Env):
+         # fold the full loop into a single step() when possible
+         self.sim.physics_manager.set_decimation(self.cfg.decimation)
+         self._physics_handles_decimation = self.sim.physics_manager.handles_decimation()
++        self.sim.capture_environment_defaults()
+ 
+         # check if debug visualization is has been implemented by the environment
+         source_code = inspect.getsource(self._set_debug_vis_impl)
+@@ -550,9 +559,22 @@ class DirectMARLEnv(gym.Env):
+ 
+     def close(self):
+         """Cleanup for the environment."""
++        self._close(keep_simulation=False)
++
++    def detach(self) -> None:
++        """Release environment wrappers while retaining the running simulation."""
++        self._close(keep_simulation=True)
++
++    def _close(self, *, keep_simulation: bool) -> None:
+         if not self._is_closed:
+             # Stop simulation first to allow physics to clean up properly
+-            self.sim.stop()
++            if keep_simulation:
++                self.sim.release_environment_views()
++                self.sim.vis_marker_registry.clear_debug_vis_callback(self)
++                for visualizer in self.sim.visualizers:
++                    visualizer.add_live_plots({})
++            else:
++                self.sim.stop()
+ 
+             # Drop cached observation/state tensors so they don't survive close via
+             # gymnasium's wrapper chain.
+@@ -567,10 +589,11 @@ class DirectMARLEnv(gym.Env):
+             # close entities related to the environment
+             # note: this is order-sensitive to avoid any dangling references
+             if self.cfg.events:
+-                del self.event_manager
+-            del self.scene
++                self.event_manager = None
++            self.scene = None
+ 
+-            self.sim.clear_instance()
++            if not keep_simulation:
++                self.sim.clear_instance()
+ 
+             # Drop the per-agent observation/action space objects. gymnasium's wrapper
+             # chain keeps the env referenced past close, so without this they leak — and
+@@ -581,9 +604,15 @@ class DirectMARLEnv(gym.Env):
+ 
+             # destroy the window
+             if self._window is not None:
++                if keep_simulation:
++                    self._window.ui_window.destroy()
++                    self._window.ui_window = None
++                    self._window.ui_window_elements.clear()
+                 self._window = None
+             # update closing status
+             self._is_closed = True
++            if keep_simulation:
++                self.sim = None
+ 
+     """
+     Operations - Debug Visualization.
+diff --git a/source/isaaclab/isaaclab/envs/direct_rl_env.py b/source/isaaclab/isaaclab/envs/direct_rl_env.py
+index 2d4be7a96..05d31071b 100644
+--- a/source/isaaclab/isaaclab/envs/direct_rl_env.py
++++ b/source/isaaclab/isaaclab/envs/direct_rl_env.py
+@@ -76,8 +76,8 @@ class DirectRLEnv(gym.Env):
+                 is similar to ``"human"``.
+ 
+         Raises:
+-            RuntimeError: If a simulation context already exists. The environment must always create one
+-                since it configures the simulation context and controls the simulation.
++            RuntimeError: If a simulation context already exists outside its explicit
++                :meth:`~isaaclab.sim.SimulationContext.reuse_stage` scope.
+         """
+         # The env remains closed until initialization completes.
+         self._is_closed = True
+@@ -104,6 +104,8 @@ class DirectRLEnv(gym.Env):
+         # create a simulation context to control the simulator
+         if SimulationContext.instance() is None:
+             self.sim: SimulationContext = SimulationContext(self.cfg.sim)
++        elif SimulationContext.instance().is_reusing_stage:
++            self.sim = SimulationContext.instance()
+         else:
+             raise RuntimeError("Simulation context already exists. Cannot create a new one.")
+ 
+@@ -112,7 +114,8 @@ class DirectRLEnv(gym.Env):
+         try:
+             self._init_sim(render_mode, **kwargs)
+         except Exception:
+-            self.sim.clear_instance()
++            if not self.sim.is_reusing_stage:
++                self.sim.clear_instance()
+             raise
+         self._is_closed = False
+ 
+@@ -154,11 +157,13 @@ class DirectRLEnv(gym.Env):
+         # create event manager
+         # note: this is needed here (rather than after simulation play) to allow USD-related randomization events
+         #   that must happen before the simulation starts. Example: randomizing mesh scale
++        if self.sim.is_reusing_stage:
++            self.sim.initialize_pending_views()
+         if self.cfg.events:
+             self.event_manager = EventManager(self.cfg.events, self)
+ 
+             # apply USD-related randomization events
+-            if "prestartup" in self.event_manager.available_modes:
++            if not self.sim.is_reusing_stage and "prestartup" in self.event_manager.available_modes:
+                 self.event_manager.apply(mode="prestartup")
+ 
+         self.video_recorders: list[VideoRecorder] = [VideoRecorder(cfg, self) for cfg in self.cfg.video_recorders]
+@@ -166,12 +171,18 @@ class DirectRLEnv(gym.Env):
+         # play the simulator to activate physics handles
+         # note: this activates the physics simulation view that exposes TensorAPIs
+         # note: when started in extension mode, first call sim.reset_async() and then initialize the managers
+-        print("[INFO]: Starting the simulation. This may take a few seconds. Please wait...")
++        if self.sim.is_reusing_stage:
++            print("[INFO]: Binding environment views to the running simulation...")
++        else:
++            print("[INFO]: Starting the simulation. This may take a few seconds. Please wait...")
+         with Timer("[INFO]: Time taken for simulation start", "simulation_start", activity="Starting physics"):
+             # since the reset can trigger callbacks which use the stage,
+             # we need to set the stage context here
+             with use_stage(self.sim.stage):
+-                self.sim.reset()
++                if self.sim.is_reusing_stage:
++                    self.sim.initialize_pending_views()
++                else:
++                    self.sim.reset()
+             # update scene to pre populate data buffers for assets and sensors.
+             # this is needed for the observation manager to get valid tensors for initialization.
+             # this shouldn't cause an issue since later on, users do a reset over all the environments
+@@ -181,6 +192,7 @@ class DirectRLEnv(gym.Env):
+         # fold the full loop into a single step() when possible
+         self.sim.physics_manager.set_decimation(self.cfg.decimation)
+         self._physics_handles_decimation = self.sim.physics_manager.handles_decimation()
++        self.sim.capture_environment_defaults()
+ 
+         # check if debug visualization is has been implemented by the environment
+         source_code = inspect.getsource(self._set_debug_vis_impl)
+@@ -551,9 +563,28 @@ class DirectRLEnv(gym.Env):
+ 
+     def close(self):
+         """Cleanup for the environment."""
++        self._close(keep_simulation=False)
++
++    def detach(self) -> None:
++        """Release this environment while keeping its stage and native physics running.
++
++        The caller must drop the old environment after detaching. Its wrappers
++        are terminal; construct the next environment normally inside
++        ``with sim.reuse_stage():``. Task-owned state is released when its owner
++        is dropped, while asset/sensor buffers are released here.
++        """
++        self._close(keep_simulation=True)
++
++    def _close(self, *, keep_simulation: bool) -> None:
+         if not self._is_closed:
+             # Stop simulation first to allow physics to clean up properly
+-            self.sim.stop()
++            if keep_simulation:
++                self.sim.release_environment_views()
++                self.sim.vis_marker_registry.clear_debug_vis_callback(self)
++                for visualizer in self.sim.visualizers:
++                    visualizer.add_live_plots({})
++            else:
++                self.sim.stop()
+ 
+             # Drop cached observation tensors so they don't survive close via
+             # gymnasium's wrapper chain.
+@@ -567,10 +598,11 @@ class DirectRLEnv(gym.Env):
+             # close entities related to the environment
+             # note: this is order-sensitive to avoid any dangling references
+             if self.cfg.events:
+-                del self.event_manager
+-            del self.scene
++                self.event_manager = None
++            self.scene = None
+ 
+-            self.sim.clear_instance()
++            if not keep_simulation:
++                self.sim.clear_instance()
+ 
+             # Drop the observation/action space objects. gymnasium's wrapper chain keeps
+             # the env referenced past close, so without this they leak — and for image
+@@ -583,9 +615,15 @@ class DirectRLEnv(gym.Env):
+ 
+             # destroy the window
+             if self._window is not None:
++                if keep_simulation:
++                    self._window.ui_window.destroy()
++                    self._window.ui_window = None
++                    self._window.ui_window_elements.clear()
+                 self._window = None
+             # update closing status
+             self._is_closed = True
++            if keep_simulation:
++                self.sim = None
+ 
+     """
+     Operations - Debug Visualization.
+diff --git a/source/isaaclab/isaaclab/envs/manager_based_env.py b/source/isaaclab/isaaclab/envs/manager_based_env.py
+index b9c88d97f..57760f7fd 100644
+--- a/source/isaaclab/isaaclab/envs/manager_based_env.py
++++ b/source/isaaclab/isaaclab/envs/manager_based_env.py
+@@ -114,7 +114,7 @@ class ManagerBasedEnv:
+         else:
+             # simulation context should only be created before the environment
+             # when in extension mode
+-            if not builtins.ISAAC_LAUNCHED_FROM_TERMINAL:
++            if not SimulationContext.instance().is_reusing_stage and not builtins.ISAAC_LAUNCHED_FROM_TERMINAL:
+                 raise RuntimeError("Simulation context already exists. Cannot create a new one.")
+             self.sim: SimulationContext = SimulationContext.instance()
+             created_sim = False
+@@ -179,10 +179,12 @@ class ManagerBasedEnv:
+         # create event manager
+         # note: this is needed here (rather than after simulation play) to allow USD-related randomization events
+         #   that must happen before the simulation starts. Example: randomizing mesh scale
++        if self.sim.is_reusing_stage:
++            self.sim.initialize_pending_views()
+         self.event_manager = EventManager(self.cfg.events, self)
+ 
+         # apply USD-related randomization events
+-        if "prestartup" in self.event_manager.available_modes:
++        if not self.sim.is_reusing_stage and "prestartup" in self.event_manager.available_modes:
+             self.event_manager.apply(mode="prestartup")
+ 
+         self.video_recorders: list[VideoRecorder] = [VideoRecorder(cfg, self) for cfg in self.cfg.video_recorders]
+@@ -194,7 +196,10 @@ class ManagerBasedEnv:
+             # since the reset can trigger callbacks which use the stage,
+             # we need to set the stage context here
+             with use_stage(self.sim.stage):
+-                self.sim.reset()
++                if self.sim.is_reusing_stage:
++                    self.sim.initialize_pending_views()
++                else:
++                    self.sim.reset()
+             # update scene to pre populate data buffers for assets and sensors.
+             # this is needed for the observation manager to get valid tensors for initialization.
+             # this shouldn't cause an issue since later on, users do a reset over all the environments
+@@ -204,6 +209,7 @@ class ManagerBasedEnv:
+         # fold the full loop into a single step() when possible
+         self.sim.physics_manager.set_decimation(self.cfg.decimation)
+         self._physics_handles_decimation = self.sim.physics_manager.handles_decimation()
++        self.sim.capture_environment_defaults()
+         # add timeline event to load managers
+         report_activity("Setting up managers")
+         self.load_managers()
+@@ -588,9 +594,22 @@ class ManagerBasedEnv:
+ 
+     def close(self):
+         """Cleanup for the environment."""
++        self._close(keep_simulation=False)
++
++    def detach(self) -> None:
++        """Release environment wrappers while retaining the running simulation."""
++        self._close(keep_simulation=True)
++
++    def _close(self, *, keep_simulation: bool) -> None:
+         if not self._is_closed:
+             # Stop simulation first to allow physics to clean up properly
+-            self.sim.stop()
++            if keep_simulation:
++                self.sim.release_environment_views()
++                self.sim.vis_marker_registry.clear_debug_vis_callback(self)
++                for visualizer in self.sim.visualizers:
++                    visualizer.add_live_plots({})
++            else:
++                self.sim.stop()
+ 
+             # Drop cached observation tensors so they don't survive close via
+             # gymnasium's wrapper chain.
+@@ -602,20 +621,27 @@ class ManagerBasedEnv:
+                 recorder.close()
+ 
+             # destructor is order-sensitive
+-            del self.action_manager
+-            del self.observation_manager
+-            del self.event_manager
+-            del self.recorder_manager
+-            del self.scene
++            self.action_manager = None
++            self.observation_manager = None
++            self.event_manager = None
++            self.recorder_manager = None
++            self.scene = None
+ 
+             # clear callbacks and instance
+-            self.sim.clear_instance()
++            if not keep_simulation:
++                self.sim.clear_instance()
+ 
+             # destroy the window
+             if self._window is not None:
++                if keep_simulation:
++                    self._window.ui_window.destroy()
++                    self._window.ui_window = None
++                    self._window.ui_window_elements.clear()
+                 self._window = None
+             # update closing status
+             self._is_closed = True
++            if keep_simulation:
++                self.sim = None
+ 
+     """
+     Helper functions.
+diff --git a/source/isaaclab/isaaclab/envs/manager_based_rl_env.py b/source/isaaclab/isaaclab/envs/manager_based_rl_env.py
+index dfc595875..4e1ab3e53 100644
+--- a/source/isaaclab/isaaclab/envs/manager_based_rl_env.py
++++ b/source/isaaclab/isaaclab/envs/manager_based_rl_env.py
+@@ -328,12 +328,17 @@ class ManagerBasedRLEnv(ManagerBasedEnv, gym.Env):
+             )
+ 
+     def close(self):
++        self._close(keep_simulation=False)
++
++    def _close(self, *, keep_simulation: bool) -> None:
+         if not self._is_closed:
++            if keep_simulation:
++                self.sim.physics_manager.validate_environment_release()
+             # destructor is order-sensitive
+-            del self.command_manager
+-            del self.reward_manager
+-            del self.termination_manager
+-            del self.curriculum_manager
++            self.command_manager = None
++            self.reward_manager = None
++            self.termination_manager = None
++            self.curriculum_manager = None
+             # Drop the observation/action space objects. gymnasium's wrapper chain keeps
+             # the env referenced past close, so without this they leak — and for image
+             # observations each space holds a large gym.spaces.Box bounds array.
+@@ -342,7 +347,7 @@ class ManagerBasedRLEnv(ManagerBasedEnv, gym.Env):
+             self.observation_space = None
+             self.action_space = None
+             # call the parent class to close the environment
+-            super().close()
++            super()._close(keep_simulation=keep_simulation)
+ 
+     """
+     Helper functions.
+diff --git a/source/isaaclab/isaaclab/envs/utils/camera_view.py b/source/isaaclab/isaaclab/envs/utils/camera_view.py
+index 69f810b35..cfca77f9f 100644
+--- a/source/isaaclab/isaaclab/envs/utils/camera_view.py
++++ b/source/isaaclab/isaaclab/envs/utils/camera_view.py
+@@ -394,13 +394,26 @@ def create_visualizer_camera(
+         spawn=None,
+         renderer_cfg=renderer_cfg,
+     )
+-    camera = Camera(cfg)
+-    ensure_camera_initialized(camera)
++    from isaaclab.sim import SimulationContext
++
++    # This camera belongs to the persistent viewport, even when created after initialization.
++    with SimulationContext.instance().simulation_owned_views():
++        camera = Camera(cfg)
++        ensure_camera_initialized(camera)
+     _shared_streaming_cameras[full_key] = (camera, generated_paths)
+     _renderer_stage_keys[class_stage_key] = full_key
+     return camera, generated_paths, True, full_key
+ 
+ 
++def is_visualizer_camera(camera: Camera) -> bool:
++    """Return whether a camera is owned by the shared viewport-camera registry.
++
++    A visualizer borrowing another visualizer's camera is still using a simulation-owned
++    camera, rather than an environment sensor that should be replaced on scene attachment.
++    """
++    return any(camera is cached_camera for cached_camera, _paths in _shared_streaming_cameras.values())
++
++
+ def evict_visualizer_camera(key: tuple | None) -> None:
+     """Remove a cached streaming camera entry from the shared registry.
+ 
+diff --git a/source/isaaclab/isaaclab/physics/physics_manager.py b/source/isaaclab/isaaclab/physics/physics_manager.py
+index 661ed7899..fd843b6b2 100644
+--- a/source/isaaclab/isaaclab/physics/physics_manager.py
++++ b/source/isaaclab/isaaclab/physics/physics_manager.py
+@@ -10,15 +10,15 @@ from __future__ import annotations
+ import logging
+ import weakref
+ from abc import ABC, abstractmethod
+-from collections.abc import Callable
++from collections.abc import Callable, Iterable
+ from enum import Enum
+ from typing import TYPE_CHECKING, Any, ClassVar
+ 
+ from ..sim.utils.stage import get_current_stage
+ 
+ if TYPE_CHECKING:
+-    from ..scene_data import SceneDataBackend
+-    from ..sim.simulation_context import SimulationContext
++    from isaaclab.scene_data import SceneDataBackend
++    from isaaclab.sim.simulation_context import EnvironmentView, SimulationContext
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -582,6 +582,49 @@ class PhysicsManager(ABC):
+         """Block until the timeline is playing. Default is no-op."""
+         pass
+ 
++    @classmethod
++    def validate_environment_release(cls) -> None:
++        """Refuse release if native physics still needs environment-owned setup callbacks."""
++        pass
++
++    @classmethod
++    def capture_environment_defaults(cls, owners: Iterable[EnvironmentView]) -> None:
++        """Retain pristine physical properties without keeping environment wrappers alive.
++
++        Called after environment views and actuators bind, before startup events.
++        Backends must retain the first snapshot until their native simulation is
++        invalidated and ignore repeated capture calls. They restore these values
++        in :meth:`begin_environment_reuse`.
++        """
++        raise NotImplementedError(f"{cls.__name__} does not support environment stage reuse.")
++
++    @classmethod
++    def release_environment_view_caches(cls) -> None:
++        """Release backend lookup references after environment wrappers close.
++
++        Model, solver and captured graph storage must remain intact.
++        """
++        pass
++
++    @classmethod
++    def begin_environment_reuse(cls) -> None:
++        """Prepare backend-owned bindings for new wrappers on the running stage."""
++        pass
++
++    @classmethod
++    def edit_stage(cls, edit: Callable[[], None]) -> None:
++        """Apply a USD-only scene edit between detached environments.
++
++        Backends must refresh native bindings before replacement wrappers initialize.
++        Unsupported backends refuse instead of binding views to stale physics.
++        """
++        raise NotImplementedError(f"{cls.__name__} does not support scene edits during stage reuse.")
++
++    @classmethod
++    def end_environment_reuse(cls) -> None:
++        """Finish wrapper construction without resetting native physics state."""
++        pass
++
+     @classmethod
+     def set_decimation(cls, decimation: int) -> None:
+         """Inform the physics backend how many substeps the environment runs per policy step.
+diff --git a/source/isaaclab/isaaclab/scene/interactive_scene.py b/source/isaaclab/isaaclab/scene/interactive_scene.py
+index 07efd1086..f8bfde41a 100644
+--- a/source/isaaclab/isaaclab/scene/interactive_scene.py
++++ b/source/isaaclab/isaaclab/scene/interactive_scene.py
+@@ -120,6 +120,10 @@ class InteractiveScene:
+     def __init__(self, cfg: InteractiveSceneCfg):
+         """Initializes the scene.
+ 
++        During :meth:`SimulationContext.reuse_stage`, this constructs fresh scene entities
++        against the existing stage and clone plan. It does not author roots, transforms or
++        collision groups. The caller must supply a scene configuration matching that stage.
++
+         Args:
+             cfg: The configuration class for the scene.
+         """
+@@ -146,6 +150,10 @@ class InteractiveScene:
+         self._env_fmt = clone_cfg.clone_template
+         self.env_prim_paths = [self._env_fmt.format(i) for i in range(self.cfg.num_envs)]
+         self._ALL_INDICES = torch.arange(self.cfg.num_envs, dtype=torch.long, device=self.device)
++        if self.sim.is_reusing_stage:
++            for path in (self.env_prim_paths[0], self.env_prim_paths[-1]):
++                if not self.stage.GetPrimAtPath(path).IsValid():
++                    raise ValueError(f"Stage reuse requires the existing environment root: {path!r}.")
+ 
+         self._global_prim_paths = []
+         asset_cfgs, world_prototypes, weights = self._collect_asset_cfgs()
+@@ -156,15 +164,20 @@ class InteractiveScene:
+             options.update(clone_strategy=clone_cfg.clone_strategy, replicate_physics=clone_cfg.replicate_physics)
+             with cloner.ReplicateSession(asset_cfgs, self.num_envs, self.cfg.env_spacing, **options) as session:
+                 positions = session.plan.positions
+-                source, env_ids = self.env_prim_paths[0], np.arange(self.num_envs)
+-                self.stage.DefinePrim(source, "Xform")
+-                with cloner.disabled_fabric_change_notifies(self.stage, restore=False):
+-                    cloner.usd_replicate(self.stage, [source], [self._env_fmt], env_ids, positions=positions)
++                if not self.sim.is_reusing_stage:
++                    source, env_ids = self.env_prim_paths[0], np.arange(self.num_envs)
++                    self.stage.DefinePrim(source, "Xform")
++                    with cloner.disabled_fabric_change_notifies(self.stage, restore=False):
++                        cloner.usd_replicate(self.stage, [source], [self._env_fmt], env_ids, positions=positions)
+                 self._add_entities_from_cfg()
+         else:
+-            positions = cloner.grid_transforms(self.num_envs, self.cfg.env_spacing)[0]
+-            env_0 = self.stage.DefinePrim(self.env_prim_paths[0], "Xform")
+-            sim_utils.standardize_xform_ops(env_0, translation=tuple(map(float, positions[0])))
++            if self.sim.is_reusing_stage and (plan := self.sim.get_clone_plan()) is not None:
++                positions = plan.positions
++            else:
++                positions = cloner.grid_transforms(self.num_envs, self.cfg.env_spacing)[0]
++            if not self.sim.is_reusing_stage:
++                env_0 = self.stage.DefinePrim(self.env_prim_paths[0], "Xform")
++                sim_utils.standardize_xform_ops(env_0, translation=tuple(map(float, positions[0])))
+         self._env_origins = positions
+         self._env_origins_plan = self.sim.get_clone_plan()
+ 
+@@ -246,6 +259,8 @@ class InteractiveScene:
+             global_prim_paths: A list of global prim paths to enable collisions with.
+                 Defaults to None, in which case no global prim paths are considered.
+         """
++        if self.sim.is_reusing_stage:
++            return
+         # validate paths in global prim paths
+         if global_prim_paths is None:
+             global_prim_paths = []
+diff --git a/source/isaaclab/isaaclab/sensors/camera/camera.py b/source/isaaclab/isaaclab/sensors/camera/camera.py
+index 18280035e..b41888764 100644
+--- a/source/isaaclab/isaaclab/sensors/camera/camera.py
++++ b/source/isaaclab/isaaclab/sensors/camera/camera.py
+@@ -321,6 +321,19 @@ class Camera(SensorBase):
+             f"\tnumber of sensors : {self._view.count}"
+         )
+ 
++    def _close_impl(self) -> None:
++        """Detach this camera's render consumer while keeping the shared renderer alive."""
++        renderer = getattr(self, "_renderer", None)
++        render_data = getattr(self, "_render_data", None)
++        if renderer is not None and render_data is not None:
++            renderer.cleanup(render_data)
++        self._render_data = None
++        self._renderer = None
++        if getattr(self, "_view", None) is not None:
++            self._view.close()
++            self._view = None
++        super()._close_impl()
++
+     """
+     Properties
+     """
+diff --git a/source/isaaclab/isaaclab/sensors/sensor_base.py b/source/isaaclab/isaaclab/sensors/sensor_base.py
+index 00e443fa4..96e42cc7e 100644
+--- a/source/isaaclab/isaaclab/sensors/sensor_base.py
++++ b/source/isaaclab/isaaclab/sensors/sensor_base.py
+@@ -83,6 +83,47 @@ class SensorBase(ABC):
+             return
+         self._clear_callbacks()
+ 
++    def initialize(self) -> None:
++        """Initialize this sensor's views against ready physics without restarting it.
++
++        Raises:
++            RuntimeError: If this sensor was already closed.
++        """
++        if self._is_closed:
++            raise RuntimeError("Cannot initialize a closed sensor.")
++        self._initialize_callback(None)
++
++    def close(self) -> None:
++        """Release this sensor's callbacks, views and output references without stopping physics.
++
++        Closing is terminal and idempotent. Borrowed output arrays are not modified.
++        """
++        if getattr(self, "_is_closed", False):
++            return
++        self._clear_callbacks()
++        root_view = getattr(self, "_root_view", None)
++        if root_view is not None:
++            for key, view in tuple(self._physics_manager.views.items()):
++                if view is root_view:
++                    del self._physics_manager.views[key]
++        self._close_impl()
++        sim_ref = getattr(self, "_simulation_context_ref", None)
++        if sim_ref is not None and (sim := sim_ref()) is not None:
++            sim.unregister_environment_view(self)
++        cfg = self.cfg
++        self.__dict__.clear()
++        self.cfg = cfg
++        self._is_closed = True
++        self._is_initialized = False
++        self._initialize_handle = None
++        self._invalidate_initialize_handle = None
++        self._prim_deletion_handle = None
++        self._debug_vis_handle = None
++
++    def _close_impl(self) -> None:
++        """Release subclass-owned consumers without invoking STOP/reset callbacks."""
++        pass
++
+     """
+     Properties
+     """
+@@ -327,7 +368,12 @@ class SensorBase(ABC):
+ 
+     def _register_callbacks(self):
+         """Registers physics lifecycle callbacks via the current backend's physics manager."""
+-        physics_mgr_cls = sim_utils.SimulationContext.instance().physics_manager
++        sim = sim_utils.SimulationContext.instance()
++        physics_mgr_cls = sim.physics_manager
++        self._physics_manager = physics_mgr_cls
++        self._simulation_context_ref = weakref.ref(sim)
++        self._is_closed = False
++        sim.register_environment_view(self, order=20)
+ 
+         obj_ref = weakref.proxy(self)
+ 
+@@ -394,13 +440,13 @@ class SensorBase(ABC):
+ 
+     def _clear_callbacks(self) -> None:
+         """Clears the callbacks."""
+-        if self._initialize_handle is not None:
++        if getattr(self, "_initialize_handle", None) is not None:
+             self._initialize_handle.deregister()
+             self._initialize_handle = None
+-        if self._invalidate_initialize_handle is not None:
++        if getattr(self, "_invalidate_initialize_handle", None) is not None:
+             self._invalidate_initialize_handle.deregister()
+             self._invalidate_initialize_handle = None
+-        if self._prim_deletion_handle is not None:
++        if getattr(self, "_prim_deletion_handle", None) is not None:
+             self._prim_deletion_handle.deregister()
+             self._prim_deletion_handle = None
+         # Clear debug visualization
+diff --git a/source/isaaclab/isaaclab/sim/__init__.pyi b/source/isaaclab/isaaclab/sim/__init__.pyi
+index 49d378654..8deaaf8b6 100644
+--- a/source/isaaclab/isaaclab/sim/__init__.pyi
++++ b/source/isaaclab/isaaclab/sim/__init__.pyi
+@@ -6,6 +6,7 @@
+ __all__ = [
+     "SimulationCfg",
+     "SimulationContext",
++    "ArticulationOrderingKey",
+     "build_simulation_context",
+     "AssetConverterBase",
+     "AssetConverterBaseCfg",
+@@ -316,7 +317,7 @@ from .schemas import (
+     modify_spatial_tendon_properties,
+ )
+ from .simulation_cfg import BackendCfg, SimulationCfg
+-from .simulation_context import SimulationContext, build_simulation_context
++from .simulation_context import ArticulationOrderingKey, SimulationContext, build_simulation_context
+ 
+ # Forwarded to isaaclab_newton.sim.schemas via __getattr__ shim
+ MujocoJointDrivePropertiesCfg = ...
+diff --git a/source/isaaclab/isaaclab/sim/schemas/schemas.py b/source/isaaclab/isaaclab/sim/schemas/schemas.py
+index 69392d502..8ce3ddd12 100644
+--- a/source/isaaclab/isaaclab/sim/schemas/schemas.py
++++ b/source/isaaclab/isaaclab/sim/schemas/schemas.py
+@@ -458,7 +458,7 @@ def create_world_fixed_joint(articulation_prim: Usd.Prim, stage: Usd.Stage) -> N
+     "modify_articulation_root_properties is deprecated. Use apply_articulation_root_properties with schema fragments"
+     " instead; modify_articulation_root_properties will be removed in 3.2."
+ )
+-@apply_nested
++@apply_nested(skip_during_reuse=True)
+ def modify_articulation_root_properties(
+     prim_path: str, cfg: schemas_cfg.ArticulationRootBaseCfg, stage: Usd.Stage | None = None
+ ) -> bool:
+diff --git a/source/isaaclab/isaaclab/sim/simulation_cfg.py b/source/isaaclab/isaaclab/sim/simulation_cfg.py
+index 1812e14c8..4a0d118e0 100644
+--- a/source/isaaclab/isaaclab/sim/simulation_cfg.py
++++ b/source/isaaclab/isaaclab/sim/simulation_cfg.py
+@@ -82,6 +82,15 @@ class SimulationCfg:
+     render_interval: int = 1
+     """The number of physics simulation steps per rendering step. Default is 1."""
+ 
++    enable_stage_reuse: bool = False
++    """Retain pristine physical properties for later environment reconstruction. Default is False.
++
++    Enable before constructing the first environment to use
++    :meth:`SimulationContext.reuse_stage`. The backend snapshots mutable physical
++    properties before startup events, then restores them before new wrappers bind.
++    This prevents randomization from accumulating across experiments.
++    """
++
+     enable_scene_query_support: bool = False
+     """Enable/disable scene query support for collision shapes. Default is False.
+ 
+diff --git a/source/isaaclab/isaaclab/sim/simulation_context.py b/source/isaaclab/isaaclab/sim/simulation_context.py
+index 3d7a69c12..a2feec001 100644
+--- a/source/isaaclab/isaaclab/sim/simulation_context.py
++++ b/source/isaaclab/isaaclab/sim/simulation_context.py
+@@ -8,10 +8,11 @@ from __future__ import annotations
+ import gc
+ import logging
+ import traceback
++import weakref
+ from collections.abc import Callable, Iterator
+ from contextlib import contextmanager
+-from dataclasses import fields
+-from typing import TYPE_CHECKING, Any, ClassVar
++from dataclasses import dataclass, fields
++from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
+ 
+ import torch
+ import warp as wp
+@@ -44,6 +45,30 @@ from .spawners import DomeLightCfg, GroundPlaneCfg
+ logger = logging.getLogger(__name__)
+ 
+ 
++@dataclass(frozen=True)
++class ArticulationOrderingKey:
++    """Scalar identity of one source articulation and its active backend layout."""
++
++    source_path: str
++    articulation_root_path: str
++    convention: Literal["physx", "mjwarp"]
++    backend_name: str
++    backend_joint_names: tuple[str, ...]
++    backend_body_names: tuple[str, ...]
++    num_instances: int
++
++
++class EnvironmentView(Protocol):
++    """Disposable wrapper over simulation-owned physics or rendering state."""
++
++    @property
++    def is_initialized(self) -> bool: ...
++
++    def initialize(self) -> None: ...
++
++    def close(self) -> None: ...
++
++
+ def _resolve_physics_cfg(physics_cfg: PhysicsCfg | None, use_isaac_sim: bool) -> PhysicsCfg:
+     """Resolve a simulation physics config to a concrete backend."""
+     if physics_cfg is None:
+@@ -123,6 +148,15 @@ class SimulationContext:
+         self._backend_registry: list[tuple[Any, Any]] = []
+         self.clone_contexts: dict[type, Any] = {}
+         """Clone-context instances registered by type before plan dispatch; not native resource owners."""
++        self._environment_views: weakref.WeakKeyDictionary[EnvironmentView, int] = weakref.WeakKeyDictionary()
++        self._simulation_owned_view_depth = 0
++        self._is_reusing_stage = False
++        self._reuse_failed = False
++        self._articulation_ordering_names: dict[
++            tuple[str, str, str],
++            tuple[ArticulationOrderingKey, tuple[tuple[str, ...], tuple[str, ...]]],
++        ] = {}
++        self._interactive_scene = None
+ 
+         use_isaac_sim = has_kit()
+         self._physics = _resolve_physics_cfg(self.cfg.physics, use_isaac_sim=use_isaac_sim)
+@@ -241,6 +275,10 @@ class SimulationContext:
+         self.physics_manager.register_callback(
+             lambda _payload: self._render_context.close(), PhysicsEvent.STOP, order=100
+         )
++        if self.cfg.enable_stage_reuse:
++            self.physics_manager.register_callback(
++                self._clear_articulation_ordering_names, PhysicsEvent.STOP, order=-100
++            )
+ 
+         # Publish the context before configured consumers register their clone requirements.
+         type(self)._instance = self
+@@ -602,7 +640,8 @@ class SimulationContext:
+                 self.requires_usd_stage |= requires_stage
+                 self.requires_newton_model |= requires_model
+             self._render_context.clone_contexts.update(cfg.cloning_contexts)
+-            self._pending_visualizers.append(instantiate(cfg))
++            with self.simulation_owned_views():
++                self._pending_visualizers.append(instantiate(cfg))
+ 
+     def initialize_visualizers(self, config_filter: Callable[[Any], bool] | None = None) -> None:
+         """Initialize the constructed visualizers after their shared scene has been cloned.
+@@ -614,7 +653,8 @@ class SimulationContext:
+         for visualizer in tuple(self._pending_visualizers):
+             if config_filter is not None and not config_filter(visualizer.cfg):
+                 continue
+-            visualizer.initialize(self._scene_data_provider)
++            with self.simulation_owned_views():
++                visualizer.initialize(self._scene_data_provider)
+             self._pending_visualizers.remove(visualizer)
+             self._visualizers.append(visualizer)
+             self._visualizers_started = True
+@@ -628,9 +668,15 @@ class SimulationContext:
+ 
+     def register_interactive_scene(self, scene) -> None:
+         """Register the active scene so scene data providers can expose scene-owned sensors."""
++        if scene is None:
++            for visualizer in self._visualizers:
++                visualizer.detach_scene()
+         self._interactive_scene = scene
+         if self._scene_data_provider is not None:
+             self._scene_data_provider.set_interactive_scene(scene)
++        if scene is not None:
++            for visualizer in self._visualizers:
++                visualizer.attach_scene(scene)
+ 
+     def get_clone_plan(self) -> ClonePlan | None:
+         """Return the clone plan published by the scene.
+@@ -640,8 +686,175 @@ class SimulationContext:
+         """
+         return self._clone_plan
+ 
++    @property
++    def is_reusing_stage(self) -> bool:
++        """Whether environment construction is binding to an unchanged, running stage."""
++        return self._is_reusing_stage
++
++    @contextmanager
++    def reuse_stage(self, *, scene_edit: Callable[[], None] | None = None) -> Iterator[None]:
++        """Construct a new environment without spawning or restarting physics.
++
++        Close the previous environment with ``env.detach()`` first. The caller
++        must preserve physics configuration and, unless using ``scene_edit``, the
++        same stage layout. This scope
++        runs ordinary environment constructors; asset and sensor constructors
++        register their fresh views independently of any scene container.
++
++        ``scene_edit`` optionally authors replacement USD prims before constructors
++        bind. It is limited to headless PhysX without cameras or visualizers and
++        advances physics twice at this between-environment boundary. The callback
++        must not construct environment wrappers or change simulation settings.
++        Constructors must match the edited stage; ordinary spawning stays skipped.
++
++        A failed construction requires a fresh simulation, because task code may
++        have changed state before raising. The scoped flag is restored on exit.
++        """
++        if not self.cfg.enable_stage_reuse:
++            raise RuntimeError(
++                "Stage reuse requires enable_stage_reuse=True before the first environment is constructed."
++            )
++        if self._reuse_failed:
++            raise RuntimeError("Stage reuse previously failed; create a fresh simulation.")
++        if self._is_reusing_stage or not self.is_playing():
++            raise RuntimeError("Stage reuse requires a running simulation outside a reuse scope.")
++        if self._interactive_scene is not None or self._environment_views:
++            raise RuntimeError("Detach the previous environment before reusing its stage.")
++        if scene_edit is not None and (self.is_rendering or self._visualizers):
++            raise RuntimeError("Scene edits during reuse require headless physics without cameras or visualizers.")
++        try:
++            self.physics_manager.begin_environment_reuse()
++            if scene_edit is not None:
++                self.physics_manager.edit_stage(scene_edit)
++                self._clear_articulation_ordering_names()
++                if self._environment_views:
++                    raise RuntimeError(
++                        "scene_edit must author USD only; construct wrappers inside reuse_stage instead."
++                    )
++            self._is_reusing_stage = True
++            yield
++            self.initialize_pending_views()
++        except BaseException:
++            self._reuse_failed = True
++            self._clear_articulation_ordering_names()
++            raise
++        finally:
++            self._is_reusing_stage = False
++            self.physics_manager.end_environment_reuse()
++
++    def capture_environment_defaults(self) -> None:
++        """Snapshot pristine physical properties before the first environment runs events.
++
++        Disabled for ordinary simulations. The backend retains its original snapshot
++        until its native simulation is invalidated, ignoring repeated capture calls.
++        """
++        if self.cfg.enable_stage_reuse:
++            self.physics_manager.capture_environment_defaults(tuple(self._environment_views))
++
++    def get_articulation_ordering_names(
++        self, key: ArticulationOrderingKey
++    ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
++        """Return saved joint/body names only inside an opted-in stage-reuse scope.
++
++        Callers must resolve the existing source/root prims and validate the returned
++        permutations against the new wrapper. The explicit scene-edit boundary
++        clears this cache before constructing replacement wrappers.
++
++        Args:
++            key: Resolved source identity, requested convention and current backend layout.
++
++        Returns:
++            Joint and body name tuples, or None when no matching retained metadata is available.
++        """
++        if not self.cfg.enable_stage_reuse or not self.is_reusing_stage or self._reuse_failed:
++            return None
++        entry = self._articulation_ordering_names.get((key.source_path, key.articulation_root_path, key.convention))
++        return entry[1] if entry is not None and entry[0] == key else None
++
++    def cache_articulation_ordering_names(
++        self, key: ArticulationOrderingKey, joint_names: tuple[str, ...], body_names: tuple[str, ...]
++    ) -> None:
++        """Remember a fully validated name pair without retaining an asset or view.
++
++        At most one layout is kept per source/root/convention. A changed layout
++        replaces its previous metadata instead of accumulating old incarnations.
++
++        Args:
++            key: Resolved source identity, requested convention and current backend layout.
++            joint_names: Complete joint-name permutation for the requested convention.
++            body_names: Complete body-name permutation for the requested convention.
++        """
++        if self.cfg.enable_stage_reuse and not self._reuse_failed:
++            self._articulation_ordering_names[(key.source_path, key.articulation_root_path, key.convention)] = (
++                key,
++                (tuple(joint_names), tuple(body_names)),
++            )
++
++    def _clear_articulation_ordering_names(self, _payload: Any = None) -> None:
++        self._articulation_ordering_names.clear()
++
++    def register_environment_view(self, view: EnvironmentView, *, order: int = 10) -> None:
++        """Track a wrapper weakly, including wrappers outside InteractiveScene.
++
++        Args:
++            view: The environment-owned asset, sensor or terrain wrapper.
++            order: Initialization order; assets precede dependent sensors.
++        """
++        if self._simulation_owned_view_depth == 0:
++            self._environment_views[view] = order
++
++    def unregister_environment_view(self, view: EnvironmentView) -> None:
++        """Remove a terminally closed wrapper even when its caller still holds it."""
++        self._environment_views.pop(view, None)
++
++    @contextmanager
++    def simulation_owned_views(self) -> Iterator[None]:
++        """Keep views created by persistent visualizers outside environment teardown."""
++        self._simulation_owned_view_depth += 1
++        try:
++            yield
++        finally:
++            self._simulation_owned_view_depth -= 1
++
++    def initialize_pending_views(self) -> None:
++        """Initialize new wrappers against the live backend without a reset event."""
++        if not self.is_playing():
++            raise RuntimeError("Initializing retained-stage views requires running physics.")
++        # Initializing an owner may construct a nested sensor. Drain new entries
++        # as well, without re-firing backend or existing-view callbacks.
++        while pending := [(view, order) for view, order in self._environment_views.items() if not view.is_initialized]:
++            with stage_utils.use_stage(self.stage):
++                for view, _ in sorted(pending, key=lambda entry: entry[1]):
++                    if not view.is_initialized:
++                        view.initialize()
++                        if not view.is_initialized:
++                            raise RuntimeError(f"{type(view).__name__}.initialize() did not initialize its view.")
++
++    def release_environment_views(self) -> None:
++        """Release wrapper-owned buffers while retaining native simulation storage."""
++        self.physics_manager.validate_environment_release()
++        self.register_interactive_scene(None)
++        errors = []
++        for view, _ in sorted(self._environment_views.items(), key=lambda entry: entry[1], reverse=True):
++            try:
++                view.close()
++            except Exception as error:
++                errors.append(error)
++        try:
++            self.physics_manager.release_environment_view_caches()
++        except Exception as error:
++            errors.append(error)
++        self._environment_views.clear()
++        if errors:
++            self._reuse_failed = True
++            self._clear_articulation_ordering_names()
++            details = "; ".join(f"{type(error).__name__}: {error}" for error in errors)
++            raise RuntimeError(f"Failed to release {len(errors)} environment view(s): {details}") from errors[0]
++
+     def set_clone_plan(self, plan: ClonePlan | None) -> None:
+         """Set the cloner's active clone plan."""
++        if plan is not self._clone_plan:
++            self._clear_articulation_ordering_names()
+         self._clone_plan = plan
+ 
+     @property
+@@ -708,6 +921,11 @@ class SimulationContext:
+         Args:
+             soft: If True, skip full reinitialization.
+         """
++        if self.is_reusing_stage:
++            self.initialize_pending_views()
++            return
++        if not soft:
++            self._clear_articulation_ordering_names()
+         self.physics_manager.reset(soft)
+         for viz in self._visualizers:
+             viz.reset(soft)
+@@ -866,6 +1084,7 @@ class SimulationContext:
+ 
+     def stop(self) -> None:
+         """Stop the simulation completely."""
++        self._clear_articulation_ordering_names()
+         self.physics_manager.stop()
+         for viz in self._visualizers:
+             viz.stop()
+@@ -971,6 +1190,7 @@ class SimulationContext:
+                     teardown_errors.append(exc)
+ 
+             try:
++                run_cleanup(instance._clear_articulation_ordering_names)
+                 # Close physics manager FIRST to detach PhysX from the stage.
+                 run_cleanup(instance.physics_manager.close)
+ 
+diff --git a/source/isaaclab/isaaclab/sim/spawners/from_files/from_files.py b/source/isaaclab/isaaclab/sim/spawners/from_files/from_files.py
+index 2004caf2d..0ae0c8f0c 100644
+--- a/source/isaaclab/isaaclab/sim/spawners/from_files/from_files.py
++++ b/source/isaaclab/isaaclab/sim/spawners/from_files/from_files.py
+@@ -271,6 +271,10 @@ def spawn_ground_plane(
+         ValueError: If the prim path already exists.
+     """
+     stage = get_current_stage()
++    from isaaclab.sim.utils.prims import _get_reused_prim  # noqa: PLC0415
++
++    if (prim := _get_reused_prim(prim_path, stage)) is not None:
++        return prim
+     prim = create_prim(prim_path, usd_path=cfg.usd_path, translation=translation, orientation=orientation, stage=stage)
+ 
+     if cfg.physics_material is not None:
+diff --git a/source/isaaclab/isaaclab/sim/utils/prims.py b/source/isaaclab/isaaclab/sim/utils/prims.py
+index ce52ffd62..48d5bc6a7 100644
+--- a/source/isaaclab/isaaclab/sim/utils/prims.py
++++ b/source/isaaclab/isaaclab/sim/utils/prims.py
+@@ -27,7 +27,7 @@ from .queries import (
+     split_path_expr,
+ )
+ from .semantics import add_labels
+-from .stage import get_current_stage, resolve_paths
++from .stage import get_current_stage, resolve_paths, use_stage
+ from .transforms import convert_world_pose_to_local, standardize_xform_ops
+ 
+ if TYPE_CHECKING:
+@@ -76,6 +76,9 @@ def create_prim(
+         Transform operations are standardized to the USD convention: translate, orient (quaternion),
+         and scale, in that order. See :func:`standardize_xform_ops` for more details.
+ 
++        Inside :meth:`SimulationContext.reuse_stage`, this returns the existing prim without
++        applying transforms, attributes, references or labels. Missing prims raise an error.
++
+     Args:
+         prim_path:
+             The path of the new prim.
+@@ -141,6 +144,11 @@ def create_prim(
+         raise ValueError("Cannot provide both position and translation. Please provide only one.")
+ 
+     stage = get_current_stage() if stage is None else stage
++
++    if (prim := _get_reused_prim(prim_path, stage)) is not None:
++        return prim
++
++    # check if prim already exists
+     if stage.GetPrimAtPath(prim_path).IsValid():
+         raise ValueError(f"A prim already exists at path: '{prim_path}'.")
+ 
+@@ -179,6 +187,33 @@ def create_prim(
+     return prim
+ 
+ 
++def _get_reused_prim(prim_path: str, stage: Usd.Stage) -> Usd.Prim | None:
++    """Resolve one retained prim during construction, without authoring its stage."""
++    from isaaclab import cloner  # noqa: PLC0415
++    from isaaclab.sim import SimulationContext  # noqa: PLC0415
++
++    sim = SimulationContext.instance()
++    if sim is None or not sim.is_reusing_stage:
++        return None
++    if stage is not sim.stage:
++        raise ValueError("Stage reuse requires the active simulation's USD stage.")
++    path = cloner.expand_env_regex_ns(str(prim_path))
++
++    if any(char in path for char in r".^$*+?{}[]\|()"):
++        from .queries import resolve_matching_prims_from_source  # noqa: PLC0415
++
++        # An expression names its retained clone prototype, or the first stage match outside the plan.
++        # The resolver reads the current stage, so bind the caller's explicit one.
++        with use_stage(stage):
++            matches = resolve_matching_prims_from_source(path, raise_if_no_matches=False)
++        prim = matches[0][0] if matches else None
++    else:
++        prim = stage.GetPrimAtPath(path)
++    if prim is None or not prim.IsValid():
++        raise ValueError(f"Stage reuse cannot spawn a missing prim: {prim_path!r}.")
++    return prim
++
++
+ def delete_prim(prim_path: str | Sequence[str], stage: Usd.Stage | None = None) -> bool:
+     """Removes the USD Prim and its descendants from the scene if able.
+ 
+@@ -552,10 +587,14 @@ def apply_nested(func: Callable[P, bool]) -> Callable[P, None]: ...
+ 
+ 
+ @overload
+-def apply_nested(*, stop_on_success: bool = ...) -> Callable[[Callable[P, bool]], Callable[P, None]]: ...
++def apply_nested(
++    *, stop_on_success: bool = ..., skip_during_reuse: bool = ...
++) -> Callable[[Callable[P, bool]], Callable[P, None]]: ...
+ 
+ 
+-def apply_nested(func: Callable[..., bool] | None = None, *, stop_on_success: bool = True) -> Callable:
++def apply_nested(
++    func: Callable[..., bool] | None = None, *, stop_on_success: bool = True, skip_during_reuse: bool = False
++) -> Callable:
+     """Decorator to apply a function to all prims under a specified prim-path.
+ 
+     The function iterates over the provided prim path and all its children to apply input function
+@@ -583,6 +622,9 @@ def apply_nested(func: Callable[..., bool] | None = None, *, stop_on_success: bo
+             Defaults to True, which is correct for schemas that cannot nest. Set to False for schemas
+             that may nest (e.g. rigid bodies inside an articulation) so every matching descendant is
+             visited.
++        skip_during_reuse: Whether to bypass this callback during retained-stage construction.
++            Opt in only for USD authoring helpers whose existing prims must remain unchanged.
++            Defaults to False; general callbacks still execute during stage reuse.
+ 
+     Returns:
+         The wrapped function that applies the function to all prims under a specified prim-path and
+@@ -605,6 +647,9 @@ def apply_nested(func: Callable[..., bool] | None = None, *, stop_on_success: bo
+             if stage is None:
+                 stage = get_current_stage()
+ 
++            if skip_during_reuse and _get_reused_prim(str(prim_path), stage) is not None:
++                return
++
+             # get USD prim
+             prim: Usd.Prim = stage.GetPrimAtPath(prim_path)
+             # check if prim is valid
+@@ -669,6 +714,8 @@ def clone(func: Callable) -> Callable:
+         It returns the spawned source prim, i.e., the first prim in the list of matching prim paths.
+     """
+ 
++    # Reuse must bypass the whole spawner, including its post-spawn schema and
++    # material writes, rather than only making DefinePrim idempotent.
+     @functools.wraps(func)
+     def wrapper(prim_path: str | Sdf.Path, cfg: SpawnerCfg, *args, **kwargs):
+         from pxr import Sdf, UsdGeom  # noqa: PLC0415
+@@ -681,6 +728,8 @@ def clone(func: Callable) -> Callable:
+         # check prim path is global
+         if not prim_path.startswith("/"):
+             raise ValueError(f"Prim path '{prim_path}' is not global. It must start with '/'.")
++        if (prim := _get_reused_prim(prim_path, stage)) is not None:
++            return prim
+         # resolve: {SPAWN_NS}/AssetName
+         # note: this assumes that the spawn namespace already exists in the stage
+         # split on separators only: a segment wildcard is written as a character class whose
+diff --git a/source/isaaclab/isaaclab/sim/utils/stage.py b/source/isaaclab/isaaclab/sim/utils/stage.py
+index 7d9f85bc4..778dc388d 100644
+--- a/source/isaaclab/isaaclab/sim/utils/stage.py
++++ b/source/isaaclab/isaaclab/sim/utils/stage.py
+@@ -137,7 +137,9 @@ def resolve_paths(
+ def create_new_stage() -> Usd.Stage:
+     """Create a new in-memory USD stage.
+ 
+-    Creates a new stage using pure USD (``Usd.Stage.CreateInMemory()``).
++    Creates a new stage using pure USD (``Usd.Stage.CreateInMemory()``) and
++    publishes it in the global USD stage cache. The returned Python reference
++    also owns the stage until that reference is released.
+ 
+     If Kit is running and Kit extensions need to discover this stage (e.g.
+     PhysX, ``isaacsim.core.experimental.prims.Articulation``), call
+@@ -156,9 +158,10 @@ def create_new_stage() -> Usd.Stage:
+     """
+     from pxr import Usd, UsdUtils  # noqa: PLC0415
+ 
+-    stage: Usd.Stage = Usd.Stage.CreateInMemory()
++    # Publish before creating the Python wrapper, avoiding a later ownership transfer.
++    with Usd.StageCacheContext(UsdUtils.StageCache.Get()):
++        stage: Usd.Stage = Usd.Stage.CreateInMemory()
+     _context.stage = stage
+-    UsdUtils.StageCache.Get().Insert(stage)
+     return stage
+ 
+ 
+@@ -281,8 +284,10 @@ def save_stage(usd_path: str, save_and_reload_in_place: bool = True) -> bool:
+ def close_stage() -> bool:
+     """Closes the current USD stage.
+ 
+-    Clears the stage cache. Backends that attached the stage (e.g. Kit's USD context) release it
+-    when the simulation is cleared, before this runs.
++    Clears the stage cache and the thread-local current-stage reference. Backends that attached
++    the stage (e.g. Kit's USD context) release it when the simulation is cleared, before this runs.
++    Caller-owned stage references remain valid until released; full destruction requires dropping
++    those owners as well.
+ 
+     .. note::
+ 
+diff --git a/source/isaaclab/isaaclab/sim/views/fabric_xform_selection.py b/source/isaaclab/isaaclab/sim/views/fabric_xform_selection.py
+index 599363f3a..ad2f64a9b 100644
+--- a/source/isaaclab/isaaclab/sim/views/fabric_xform_selection.py
++++ b/source/isaaclab/isaaclab/sim/views/fabric_xform_selection.py
+@@ -40,9 +40,10 @@ class FabricXformSelection:
+     _WORLD_MATRIX_NAME = "omni:fabric:worldMatrix"
+     _LOCAL_MATRIX_NAME = "omni:fabric:localMatrix"
+ 
+-    # Uid source for the attribute names; monotonic (not ``id(self)``) so a dead instance's leftover
+-    # attributes can never satisfy a live one's selection.
++    # Recycle names only after tags and selections are released. Failed cleanup
++    # keeps its lease so leftover attributes cannot satisfy a new selection.
+     _uid_counter = itertools.count()
++    _free_uids: list[int] = []
+ 
+     def __init__(
+         self,
+@@ -91,7 +92,12 @@ class FabricXformSelection:
+             else None
+         )
+ 
+-        uid = next(FabricXformSelection._uid_counter)
++        uid = (
++            FabricXformSelection._free_uids.pop()
++            if FabricXformSelection._free_uids
++            else next(FabricXformSelection._uid_counter)
++        )
++        self._uid: int | None = uid
+         self.child_index_attr = f"isaaclab:fabricXform:{uid}:index"
+         self._parent_index_attr = f"isaaclab:fabricXform:{uid}:parentIndex"
+ 
+@@ -116,6 +122,7 @@ class FabricXformSelection:
+             (self.unique_parent_paths, self._parent_index_attr, False),
+         ):
+             group_prims: list = []
++            self._tagged_prims.append((index_attr, group_prims))
+             for i, path in enumerate(paths):
+                 rt_prim = self.stage.GetPrimAtPath(path)
+                 if not rt_prim.IsValid():
+@@ -133,10 +140,9 @@ class FabricXformSelection:
+                     if is_child and not rt_prim.HasAttribute(self._LOCAL_MATRIX_NAME):
+                         rt_xformable.CreateFabricHierarchyLocalMatrixAttr()
+                         rt_xformable.SetLocalXformFromUsd()
++                group_prims.append(rt_prim)
+                 rt_prim.CreateAttribute(index_attr, usdrt.Sdf.ValueTypeNames.UInt, custom=True)
+                 rt_prim.GetAttribute(index_attr).Set(i)
+-                group_prims.append(rt_prim)
+-            self._tagged_prims.append((index_attr, group_prims))
+ 
+         matrix = usdrt.Sdf.ValueTypeNames.Matrix4d
+         uint_type = usdrt.Sdf.ValueTypeNames.UInt
+@@ -233,10 +239,16 @@ class FabricXformSelection:
+             total += len(prims)
+             for prim in prims:
+                 try:
+-                    prim.RemoveProperty(attr)
++                    if not prim.RemoveProperty(attr):
++                        failed += 1
+                 except Exception:  # noqa: BLE001 -- one bad handle must not strand the remaining tags
+                     failed += 1
+         self._tagged_prims = []
++        self.sel_ro = self.sel_rw = self.sel_parent = None
++        if self._uid is not None:
++            if not failed:
++                FabricXformSelection._free_uids.append(self._uid)
++            self._uid = None
+         if failed:
+             logger.debug("%s: %d of %d tag removals failed", self._owner, failed, total)
+ 
+diff --git a/source/isaaclab/isaaclab/terrains/terrain_importer.py b/source/isaaclab/isaaclab/terrains/terrain_importer.py
+index fbf1422e0..741fd9c70 100644
+--- a/source/isaaclab/isaaclab/terrains/terrain_importer.py
++++ b/source/isaaclab/isaaclab/terrains/terrain_importer.py
+@@ -6,6 +6,7 @@
+ from __future__ import annotations
+ 
+ import logging
++import weakref
+ from typing import TYPE_CHECKING
+ 
+ import numpy as np
+@@ -64,6 +65,7 @@ class TerrainImporter:
+         Raises:
+             ValueError: If input terrain type is not supported.
+             ValueError: If terrain type is 'generator' and no configuration provided for ``terrain_generator``.
++            ValueError: If generated terrain is reused without an explicit generator seed.
+             ValueError: If terrain type is 'usd' and no configuration provided for ``usd_path``.
+             ValueError: If terrain type is 'usd' or 'plane' and no configuration provided for ``env_spacing``.
+         """
+@@ -78,13 +80,23 @@ class TerrainImporter:
+         self.terrain_origins = None
+         self.env_origins = None  # assigned later when `configure_env_origins` is called
+         # private variables
+-        self._terrain_flat_patches = {}
++        self._terrain_flat_patches = dict()
++        self._is_closed = False
++        self._is_initialized = False
++        sim = sim_utils.SimulationContext.instance()
++        self._simulation_context_ref = weakref.ref(sim)
++        sim.register_environment_view(self, order=10)
+ 
+         # auto-import the terrain based on the config
+         if self.cfg.terrain_type == "generator":
+             # check config is provided
+             if self.cfg.terrain_generator is None:
+                 raise ValueError("Input terrain type is 'generator' but no value provided for 'terrain_generator'.")
++            if sim.is_reusing_stage and self.cfg.terrain_generator.seed is None:
++                raise ValueError(
++                    "Stage reuse requires an explicit terrain_generator.seed so regenerated origins and flat patches"
++                    " match the retained terrain geometry. Set it before the initial environment build."
++                )
+             # generate the terrain
+             terrain_generator = instantiate(self.cfg.terrain_generator, device=self.device)
+             self.import_mesh("terrain", terrain_generator.terrain_mesh)
+@@ -118,6 +130,33 @@ class TerrainImporter:
+ 
+         # set initial state of debug visualization
+         self.set_debug_vis(self.cfg.debug_vis)
++        self._is_initialized = True
++
++    @property
++    def is_initialized(self) -> bool:
++        """Whether terrain construction completed and this importer is still open."""
++        return self._is_initialized
++
++    def initialize(self) -> None:
++        """Verify that constructor-owned terrain state is ready.
++
++        Raises:
++            RuntimeError: If construction is incomplete or the importer was closed.
++        """
++        if not self._is_initialized:
++            raise RuntimeError("Cannot initialize an incomplete or closed terrain importer.")
++
++    def close(self) -> None:
++        """Drop this importer's buffers and marker references without changing retained terrain prims."""
++        if self._is_closed:
++            return
++        if (sim := self._simulation_context_ref()) is not None:
++            sim.unregister_environment_view(self)
++        cfg = self.cfg
++        self.__dict__.clear()
++        self.cfg = cfg
++        self._is_closed = True
++        self._is_initialized = False
+ 
+     """
+     Properties.
+@@ -250,6 +289,11 @@ class TerrainImporter:
+         self.terrain_prim_paths.append(prim_path)
+ 
+         # import the mesh
++        sim = sim_utils.SimulationContext.instance()
++        if sim.is_reusing_stage:
++            if not sim.stage.GetPrimAtPath(prim_path).IsValid():
++                raise ValueError(f"Stage reuse requires the existing terrain prim: {prim_path!r}.")
++            return
+         create_prim_from_mesh(
+             prim_path, mesh, visual_material=self.cfg.visual_material, physics_material=self.cfg.physics_material
+         )
+@@ -289,6 +333,12 @@ class TerrainImporter:
+             prim_path: Prim path of the imported terrain.
+             horizontal_scale: Terrain horizontal grid spacing [m].
+         """
++        sim = sim_utils.SimulationContext.instance()
++        if sim.is_reusing_stage:
++            if not sim.stage.GetPrimAtPath(prim_path).IsValid():
++                raise ValueError(f"Stage reuse requires the existing terrain prim: {prim_path!r}.")
++            return
++
+         from pxr import Sdf
+ 
+         from ..sim.utils.stage import get_current_stage
+diff --git a/source/isaaclab/isaaclab/visualizers/base_visualizer.py b/source/isaaclab/isaaclab/visualizers/base_visualizer.py
+index 06fdc69d5..0cc6d4ce3 100644
+--- a/source/isaaclab/isaaclab/visualizers/base_visualizer.py
++++ b/source/isaaclab/isaaclab/visualizers/base_visualizer.py
+@@ -21,9 +21,15 @@ from .. import sim as sim_utils
+ if TYPE_CHECKING:
+     from collections.abc import Callable
+ 
+-    from ..managers import ManagerBase
+-    from ..renderers.base_renderer import VisualMaterialBatch
+-    from ..scene_data import SceneDataProvider
++    import numpy as np
++    import torch
++
++    from isaaclab.managers import ManagerBase
++    from isaaclab.renderers.base_renderer import VisualMaterialBatch
++    from isaaclab.scene import InteractiveScene
++    from isaaclab.scene_data import SceneDataProvider
++    from isaaclab.sensors.camera import Camera
++
+     from .visualizer_cfg import VisualizerCfg
+ 
+ 
+@@ -55,11 +61,71 @@ class BaseVisualizer(ABC):
+         self._live_plot_env_idx: int = 0
+         self._live_plots_step_counter: int = 0
+         self._reset_requested: bool = False
++        self._camera_sensor: Camera | None = None
++        self._camera_sensor_indices: list[int] = []
++        self._camera_env_indices: list[int] = []
++        self._camera_is_owned = False
++        self._streaming_camera_key: tuple | None = None
++        self._generated_camera_prim_paths: list[str] = []
++        self._last_streaming_composite: np.ndarray | torch.Tensor | None = None
++        self._detached_camera_selection: tuple[str, tuple[int, ...], tuple[int, ...]] | None = None
+         # Declare the camera renderer before cloning gathers consumer requirements.
+         owns_camera = cfg.streaming_sensor_prim_path is None and cfg.streaming_cam_target_prim_path is not None
+         if cfg.streaming_view and owns_camera:
+             sim_utils.SimulationContext.instance().get_or_create_backend(cfg.streaming_cam_renderer_cfg)
+ 
++    def detach_scene(self) -> None:
++        """Release borrowed scene cameras, plot sources and cached images.
++
++        The viewer, renderer and internally created viewport cameras stay alive. A borrowed
++        camera selection is retained as a prim path and indices, without owning the old sensor.
++        Call before closing the scene's assets and sensors, then call :meth:`attach_scene` once
++        replacement scene constructors have run.
++        """
++        from isaaclab.envs.utils.camera_view import is_visualizer_camera
++
++        self._live_plot_sources.clear()
++        self._last_streaming_composite = None
++        camera = self._camera_sensor
++        if camera is not None and not self._camera_is_owned and not is_visualizer_camera(camera):
++            self._detached_camera_selection = (
++                camera.cfg.prim_path,
++                tuple(self._camera_sensor_indices),
++                tuple(self._camera_env_indices),
++            )
++            self._camera_sensor = None
++            self._camera_sensor_indices.clear()
++            self._camera_env_indices.clear()
++
++    def attach_scene(self, scene: InteractiveScene) -> None:
++        """Bind a previously selected camera to its new scene wrapper.
++
++        This only reads camera configuration; sensors need not be initialized yet. It does not
++        initialize rendering, change viewport poses, or recreate live-plot data sources.
++
++        Args:
++            scene: Newly constructed scene whose sensors replace the detached wrappers.
++
++        Raises:
++            ValueError: If a previously selected camera has no unique replacement.
++        """
++        from isaaclab.sensors.camera import Camera
++
++        if self._detached_camera_selection is None:
++            return
++        prim_path, sensor_indices, env_indices = self._detached_camera_selection
++        matches = [
++            camera
++            for camera in scene.sensors.values()
++            if isinstance(camera, Camera) and camera.cfg.prim_path == prim_path
++        ]
++        if len(matches) != 1:
++            raise ValueError(f"Cannot restore selected camera {prim_path!r}: found {len(matches)} matching sensors.")
++        self._camera_sensor = matches[0]
++        self._camera_sensor_indices = list(sensor_indices)
++        self._camera_env_indices = list(env_indices)
++        self._detached_camera_selection = None
++
+     @property
+     def visual_material_writer(self) -> Callable[[tuple[VisualMaterialBatch, ...]], Any] | None:
+         """Return the backend's shared material-writer factory, if supported.
+diff --git a/source/isaaclab_newton/isaaclab_newton/assets/articulation/actuator_control.py b/source/isaaclab_newton/isaaclab_newton/assets/articulation/actuator_control.py
+index 83609ce33..f51231dc4 100644
+--- a/source/isaaclab_newton/isaaclab_newton/assets/articulation/actuator_control.py
++++ b/source/isaaclab_newton/isaaclab_newton/assets/articulation/actuator_control.py
+@@ -122,6 +122,7 @@ class NewtonActuatorControl(ArticulationActuatorControl):
+             )
+ 
+         SimulationManager.register_post_actuator_callback(_post_actuator)
++        articulation._post_actuator_callback = _post_actuator
+ 
+         if adapter is None:
+             return None
+diff --git a/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py b/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py
+index beee5cf0b..a6f1dc3f5 100644
+--- a/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py
++++ b/source/isaaclab_newton/isaaclab_newton/assets/articulation/articulation.py
+@@ -3413,7 +3413,7 @@ class Articulation(BaseArticulation):
+ 
+         # Register callback to rebind simulation data after a full reset (model/state recreation).
+         self._physics_ready_handle = SimulationManager.register_callback(
+-            lambda _: self._data._create_simulation_bindings(),
++            self._rebind_simulation_data,
+             PhysicsEvent.PHYSICS_READY,
+             name=f"articulation_rebind_{self.cfg.prim_path}",
+         )
+@@ -3432,6 +3432,12 @@ class Articulation(BaseArticulation):
+         self._log_articulation_info()
+         # Let the articulation data know that it is fully instantiated and ready to use.
+         self.data.is_primed = True
++        SimulationManager.bind_articulation_graph_buffers(self)
++
++    def _rebind_simulation_data(self, event) -> None:
++        """Refresh model bindings and graph ownership after a full native reset."""
++        self._data._create_simulation_bindings()
++        SimulationManager.bind_articulation_graph_buffers(self)
+ 
+     def _clear_callbacks(self) -> None:
+         """Clears all registered callbacks, including the physics-ready rebind handle."""
+@@ -3449,6 +3455,12 @@ class Articulation(BaseArticulation):
+         if post_step_callback is not None:
+             SimulationManager.unregister_post_step_callback(post_step_callback)
+             self._post_step_callback = None
++        post_actuator_callback = getattr(self, "_post_actuator_callback", None)
++        if post_actuator_callback is not None:
++            SimulationManager.unregister_post_actuator_callback(post_actuator_callback)
++            self._post_actuator_callback = None
++        if getattr(self, "_data", None) is not None:
++            SimulationManager.release_articulation_graph_buffers(self)
+ 
+     def _create_buffers(self):
+         self._ALL_INDICES = wp.array(np.arange(self.num_instances, dtype=np.int32), device=self.device)
+diff --git a/source/isaaclab_newton/isaaclab_newton/assets/articulation/graph_buffers.py b/source/isaaclab_newton/isaaclab_newton/assets/articulation/graph_buffers.py
+new file mode 100644
+index 000000000..e7a827718
+--- /dev/null
++++ b/source/isaaclab_newton/isaaclab_newton/assets/articulation/graph_buffers.py
+@@ -0,0 +1,175 @@
++# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
++# All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++
++"""Raw articulation allocations owned by a captured Newton physics graph.
++
++Only kernel arguments survive environment release. Asset, data, actuator and
++observation wrappers are deliberately excluded from these records.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass, replace
++from typing import TYPE_CHECKING
++
++import numpy as np
++import torch
++import warp as wp
++
++from isaaclab.actuators import ImplicitActuator
++from isaaclab.assets.articulation.ordering import ArticulationNameMap
++from isaaclab.utils.warp import ProxyArray
++
++from isaaclab_newton.assets.articulation.joint_coordinates import BallJointCoordinateMap
++
++if TYPE_CHECKING:
++    from .articulation import Articulation
++
++
++def _validate_array(retained: wp.array | torch.Tensor, fresh: wp.array | torch.Tensor, name: str) -> None:
++    if (
++        type(retained) is not type(fresh)
++        or retained.shape != fresh.shape
++        or retained.dtype != fresh.dtype
++        or str(retained.device) != str(fresh.device)
++    ):
++        raise ValueError(f"Newton graph buffer {name} changed type, shape, dtype or device")
++
++
++def _copy_initial_values(retained: wp.array | torch.Tensor, fresh: wp.array | torch.Tensor) -> None:
++    if retained is fresh:
++        return
++    if isinstance(retained, torch.Tensor):
++        retained.copy_(fresh)
++    else:
++        wp.copy(retained, fresh)
++
++
++@dataclass(frozen=True)
++class _OrderingBuffers:
++    user_indices: tuple[int, ...]
++    backend_indices: tuple[int, ...]
++    user_to_backend: wp.array
++    backend_to_user: wp.array
++
++    @classmethod
++    def capture(cls, mapping: ArticulationNameMap | None) -> _OrderingBuffers | None:
++        if mapping is None:
++            return None
++        return cls(
++            mapping.user_to_backend_indices,
++            mapping.backend_to_user_indices,
++            mapping.user_to_backend,
++            mapping.backend_to_user,
++        )
++
++    def bind(self, mapping: ArticulationNameMap) -> ArticulationNameMap:
++        if (
++            mapping.user_to_backend_indices != self.user_indices
++            or mapping.backend_to_user_indices != self.backend_indices
++        ):
++            raise ValueError("Newton articulation ordering changed while adopting a captured graph")
++        _validate_array(self.user_to_backend, mapping.user_to_backend, "ordering.user_to_backend")
++        _validate_array(self.backend_to_user, mapping.backend_to_user, "ordering.backend_to_user")
++        return replace(mapping, user_to_backend=self.user_to_backend, backend_to_user=self.backend_to_user)
++
++
++@dataclass(frozen=True)
++class ArticulationGraphBuffers:
++    """Retained kernel arguments, without references to their disposable owners."""
++
++    native_actuators: bool
++    data: dict[str, wp.array]
++    actuators: dict[str, wp.array]
++    implicit_mask: wp.array | None
++    implicit_mask_owner: torch.Tensor | None
++    joint_ordering: _OrderingBuffers | None
++    body_ordering: _OrderingBuffers | None
++    joint_coordinates: BallJointCoordinateMap | None
++
++    @classmethod
++    def capture(cls, entity: Articulation) -> ArticulationGraphBuffers:
++        """Record arrays captured from one initialized articulation."""
++        data = entity._data
++        native = entity._has_newton_actuators
++        data_fields = []
++        if data._joint_coord_map.required:
++            # Ball-joint conversion runs inside the retained physics graph.
++            data_fields.append("_sim_bind_joint_pos")
++        if native:
++            # Without an adapter this telemetry buffer belongs to the wrapper.
++            data_fields.append("_sim_bind_joint_computed_effort")
++        if data.has_joint_ordering:
++            data_fields.extend(("_joint_pos_user", "_joint_vel_user"))
++            if native:
++                data_fields.extend(("_joint_stiffness_user", "_joint_damping_user", "_joint_effort_limits_user"))
++        if data.has_body_ordering:
++            data_fields.extend(("_body_link_pose_w_user", "_body_com_vel_w_user"))
++        actuator_fields = (
++            ("_joint_pos_target", "_joint_vel_target", "_computed_effort", "_applied_effort") if native else ()
++        )
++        return cls(
++            native_actuators=native,
++            data={name: getattr(data, name) for name in data_fields},
++            actuators={name: getattr(entity.actuators, name) for name in actuator_fields},
++            implicit_mask=entity._implicit_dof_mask if native else None,
++            implicit_mask_owner=entity._implicit_dof_mask_owner if native else None,
++            joint_ordering=_OrderingBuffers.capture(data.joint_ordering),
++            body_ordering=_OrderingBuffers.capture(data.body_ordering),
++            joint_coordinates=data._joint_coord_map if data._joint_coord_map.required else None,
++        )
++
++    def bind(self, entity: Articulation) -> None:
++        """Bind fresh wrappers to retained addresses after validating their layout."""
++        data, collection = entity._data, entity.actuators
++        if entity._has_newton_actuators != self.native_actuators:
++            raise ValueError("Newton actuator execution changed while adopting a captured graph")
++        if (self.joint_coordinates is not None) != data._joint_coord_map.required:
++            raise ValueError("Newton joint coordinate layout changed while adopting a captured graph")
++        if self.joint_coordinates is not None:
++            for name in ("single_dof", "single_coord", "ball_dof", "ball_coord"):
++                retained = getattr(self.joint_coordinates, name)
++                fresh = getattr(data._joint_coord_map, name)
++                _validate_array(retained, fresh, f"joint_coordinates.{name}")
++                if not np.array_equal(retained.numpy(), fresh.numpy()):
++                    raise ValueError("Newton joint coordinate layout changed while adopting a captured graph")
++        mappings = {}
++        for name, saved in (("joint_ordering", self.joint_ordering), ("body_ordering", self.body_ordering)):
++            current = getattr(data, name)
++            if (saved is None) != (current is None):
++                raise ValueError(f"Newton {name} changed while adopting a captured graph")
++            if saved is not None:
++                mappings[name] = saved.bind(current)
++        for owner, arrays in ((data, self.data), (collection, self.actuators)):
++            for name, retained in arrays.items():
++                _validate_array(retained, getattr(owner, name), name)
++        if self.implicit_mask is not None:
++            _validate_array(self.implicit_mask, entity._implicit_dof_mask, "implicit_dof_mask")
++
++        for name, mapping in mappings.items():
++            setattr(data, name, mapping)
++        if self.joint_coordinates is not None:
++            data._joint_coord_map = self.joint_coordinates
++        for owner, arrays in ((data, self.data), (collection, self.actuators)):
++            for name, retained in arrays.items():
++                _copy_initial_values(retained, getattr(owner, name))
++                setattr(owner, name, retained)
++        for name, retained in self.actuators.items():
++            setattr(collection, f"{name}_ta", ProxyArray(retained))
++        if self.implicit_mask is not None:
++            _copy_initial_values(self.implicit_mask, entity._implicit_dof_mask)
++            entity._implicit_dof_mask = self.implicit_mask
++            entity._implicit_dof_mask_owner = self.implicit_mask_owner
++
++        # Fresh callbacks resolve these attributes when executed eagerly; the
++        # existing CUDA graph already contains the retained raw addresses.
++        data._pin_proxy_arrays()
++        data.bind_actuator_collection(collection)
++        for actuator in collection.values():
++            if isinstance(actuator, ImplicitActuator):
++                actuator._bind_actuator_parameters(collection._control)
++        data._read_launch_cache.clear()
++        collection._launch_cache.clear()
++        collection._rebind_state_inputs()
+diff --git a/source/isaaclab_newton/isaaclab_newton/assets/rigid_object_collection/rigid_object_collection.py b/source/isaaclab_newton/isaaclab_newton/assets/rigid_object_collection/rigid_object_collection.py
+index 1aa1e3ede..232378fd2 100644
+--- a/source/isaaclab_newton/isaaclab_newton/assets/rigid_object_collection/rigid_object_collection.py
++++ b/source/isaaclab_newton/isaaclab_newton/assets/rigid_object_collection/rigid_object_collection.py
+@@ -76,10 +76,11 @@ class RigidObjectCollection(BaseRigidObjectCollection):
+         self.cfg = clone(cfg)
+         # flag for whether the asset is initialized
+         self._is_initialized = False
++        reusing_stage = sim_utils.SimulationContext.instance().is_reusing_stage
+         # spawn the rigid objects
+         for rigid_body_cfg in self.cfg.rigid_objects.values():
+             # spawn the asset
+-            if rigid_body_cfg.spawn is not None:
++            if rigid_body_cfg.spawn is not None and not reusing_stage:
+                 spawn_path = rigid_body_cfg.spawn.spawn_path or rigid_body_cfg.prim_path
+                 rigid_body_cfg.spawn.func(
+                     spawn_path,
+@@ -88,9 +89,10 @@ class RigidObjectCollection(BaseRigidObjectCollection):
+                     orientation=rigid_body_cfg.init_state.rot,
+                 )
+             # check that spawn was successful
+-            matching_prims = sim_utils.find_matching_prims(rigid_body_cfg.prim_path)
+-            if len(matching_prims) == 0:
+-                raise RuntimeError(f"Could not find prim with path {rigid_body_cfg.prim_path}.")
++            if not reusing_stage:
++                matching_prims = sim_utils.find_matching_prims(rigid_body_cfg.prim_path)
++                if len(matching_prims) == 0:
++                    raise RuntimeError(f"Could not find prim with path {rigid_body_cfg.prim_path}.")
+         # stores object names
+         self._body_names_list = []
+ 
+@@ -1399,6 +1401,14 @@ class RigidObjectCollection(BaseRigidObjectCollection):
+         # set all existing views to None to invalidate them
+         self._root_view = None
+ 
++    def _clear_callbacks(self) -> None:
++        """Remove the collection's additional model-rebind callback."""
++        super()._clear_callbacks()
++        handle = getattr(self, "_physics_ready_handle", None)
++        if handle is not None:
++            handle.deregister()
++            self._physics_ready_handle = None
++
+     def _on_prim_deletion(self, prim_path: str) -> None:
+         """Invalidates and deletes the callbacks when the prim is deleted.
+ 
+diff --git a/source/isaaclab_newton/isaaclab_newton/physics/environment_defaults.py b/source/isaaclab_newton/isaaclab_newton/physics/environment_defaults.py
+new file mode 100644
+index 000000000..3b57a5da6
+--- /dev/null
++++ b/source/isaaclab_newton/isaaclab_newton/physics/environment_defaults.py
+@@ -0,0 +1,158 @@
++# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
++# All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++
++"""Pristine native properties for reconstructing environments before startup events."""
++
++from dataclasses import dataclass
++
++import warp as wp
++from newton import Model, ModelFlags
++from newton.actuators import DrivePD, DrivePID
++
++# These are mutable physical properties, not simulation state, commands, sensor
++# outputs or topology. Keep this explicit when adding another native randomizer.
++_MODEL_PROPERTIES = {
++    ModelFlags.BODY_INERTIAL_PROPERTIES: (
++        "body_mass",
++        "body_inv_mass",
++        "body_inertia",
++        "body_inv_inertia",
++        "body_com",
++    ),
++    ModelFlags.JOINT_DOF_PROPERTIES: (
++        "joint_target_ke",
++        "joint_target_kd",
++        "joint_damping",
++        "joint_armature",
++        "joint_friction",
++        "joint_effort_limit",
++        "joint_velocity_limit",
++        "joint_limit_lower",
++        "joint_limit_upper",
++        "joint_limit_ke",
++        "joint_limit_kd",
++    ),
++    ModelFlags.SHAPE_PROPERTIES: (
++        "shape_material_ke",
++        "shape_material_kd",
++        "shape_material_kf",
++        "shape_material_ka",
++        "shape_material_mu",
++        "shape_material_restitution",
++        "shape_material_mu_torsional",
++        "shape_material_mu_rolling",
++        "shape_material_kh",
++        "shape_margin",
++        "shape_gap",
++    ),
++    ModelFlags.MODEL_PROPERTIES: ("gravity",),
++}
++_TENDON_PROPERTIES = ("tendon_stiffness", "tendon_damping", "tendon_range")
++
++
++def _property_arrays(model: Model) -> tuple[dict[str, wp.array | None], set[ModelFlags]]:
++    """Resolve the supported native property arrays without retaining their owners."""
++    arrays = {}
++    flags = set()
++    for flag, names in _MODEL_PROPERTIES.items():
++        for name in names:
++            value = getattr(model, name)
++            arrays[name] = value
++            if value is not None and value.size:
++                flags.add(flag)
++    # Tendon fields belong to the optional MuJoCo custom-attribute namespace.
++    mujoco = getattr(model, "mujoco", None)
++    for name in _TENDON_PROPERTIES:
++        value = getattr(mujoco, name, None)
++        arrays[f"mujoco.{name}"] = value
++        if value is not None and value.size:
++            flags.add(ModelFlags.TENDON_PROPERTIES)
++    for index, actuator in enumerate(model.actuators):
++        drive = actuator.drive
++        if isinstance(drive, DrivePID):
++            names = ("kp", "ki", "kd", "integral_max", "const_effort")
++        elif isinstance(drive, DrivePD):
++            names = ("kp", "kd", "const_effort")
++        else:
++            continue
++        for name in names:
++            value = getattr(drive, name)
++            arrays[f"actuators[{index}].drive.{name}"] = value
++            if value is not None and value.size:
++                flags.add(ModelFlags.ACTUATOR_PROPERTIES)
++    return arrays, flags
++
++
++@dataclass
++class EnvironmentDefaults:
++    """Copies of configured physical properties, independent of environment views.
++
++    Only the explicitly supported property arrays are copied. Native model,
++    actuator and wrapper objects are never retained. Dynamic simulation state is
++    reset by the incoming environment's normal reset path.
++    """
++
++    model_id: int
++    arrays: dict[str, wp.array | None]
++    flags: set[ModelFlags]
++
++    @classmethod
++    def capture(cls, model: Model) -> "EnvironmentDefaults":
++        """Copy configured properties before the first environment's startup events.
++
++        Args:
++            model: Initialized model with configured native actuators.
++
++        Returns:
++            Independent property copies on their native devices.
++        """
++        arrays, flags = _property_arrays(model)
++        return cls(
++            model_id=id(model),
++            arrays={
++                name: wp.clone(value, requires_grad=False) if value is not None else None
++                for name, value in arrays.items()
++            },
++            flags=flags,
++        )
++
++    def restore(self, model: Model) -> set[ModelFlags]:
++        """Restore properties without replacing any model or captured kernel array.
++
++        Validate every destination before making any writes. Native PD/PID gains
++        can be strided views into a packed kernel argument; ``wp.copy`` preserves
++        that storage and its addresses.
++
++        Args:
++            model: The retained model for which these defaults were captured.
++
++        Returns:
++            Property flags the manager must pass to its solver.
++
++        Raises:
++            RuntimeError: If the retained model or property layout changed.
++        """
++        if id(model) != self.model_id:
++            raise RuntimeError("Newton environment defaults belong to a different native model")
++        destinations, _ = _property_arrays(model)
++        if destinations.keys() != self.arrays.keys():
++            raise RuntimeError("Newton native actuator property layout changed during stage reuse")
++        for name, source in self.arrays.items():
++            destination = destinations[name]
++            if source is None:
++                compatible = destination is None
++            else:
++                compatible = (
++                    isinstance(destination, wp.array)
++                    and destination.shape == source.shape
++                    and destination.dtype == source.dtype
++                    and destination.device == source.device
++                )
++            if not compatible:
++                raise RuntimeError(f"Newton physical property layout changed during stage reuse: {name}")
++        for name, source in self.arrays.items():
++            if source is not None:
++                wp.copy(destinations[name], source)
++        return self.flags
+diff --git a/source/isaaclab_newton/isaaclab_newton/physics/newton_manager.py b/source/isaaclab_newton/isaaclab_newton/physics/newton_manager.py
+index 439f6260d..170a06ab9 100644
+--- a/source/isaaclab_newton/isaaclab_newton/physics/newton_manager.py
++++ b/source/isaaclab_newton/isaaclab_newton/physics/newton_manager.py
+@@ -13,7 +13,7 @@ import inspect
+ import logging
+ import re
+ from abc import abstractmethod
+-from collections.abc import Callable, Sequence
++from collections.abc import Callable, Iterable, Sequence
+ from functools import partial
+ from typing import TYPE_CHECKING, Any, ClassVar
+ 
+@@ -53,6 +53,7 @@ from isaaclab.utils.timer import Timer
+ from isaaclab.utils.version import has_kit
+ from isaaclab.utils.warp.index_kernel import IndexKernelDispatcher
+ 
++from isaaclab_newton.physics.environment_defaults import EnvironmentDefaults
+ from isaaclab_newton.physics.featherstone_manager_cfg import FeatherstoneSolverCfg
+ from isaaclab_newton.physics.mjwarp_manager_cfg import MJWarpSolverCfg
+ from isaaclab_newton.physics.newton_manager_cfg import (
+@@ -72,7 +73,10 @@ if TYPE_CHECKING:
+     from isaaclab.actuators.newton import NewtonActuatorAdapter
+     from isaaclab.assets import BaseArticulation
+     from isaaclab.renderers.base_renderer import VisualMaterialBatch
++    from isaaclab.sim.simulation_context import EnvironmentView
+ 
++    from isaaclab_newton.assets.articulation.articulation import Articulation
++    from isaaclab_newton.assets.articulation.graph_buffers import ArticulationGraphBuffers
+     from isaaclab_newton.physics.newton_collision_cfg import NewtonCollisionPipelineCfg
+ 
+ 
+@@ -491,9 +495,16 @@ class NewtonManager(PhysicsManager):
+     _newton_contact_sensors: dict = {}  # Maps sensor_key to NewtonContactSensor
+     _newton_frame_transform_sensors: list = []  # List of SensorFrameTransform
+     _newton_imu_sensors: list = []  # List of NewtonSensorIMU
++    _imu_sensor_sites: list[tuple[int, ...]] = []
++    _frame_sensor_sites: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
++    _reused_imu_sensors: set[int] = set()
++    _reused_frame_sensors: set[int] = set()
++    _articulation_graph_buffers: dict[tuple[str, str, str], ArticulationGraphBuffers] = {}
++    _environment_defaults: EnvironmentDefaults | None = None
+     _pending_extended_state_attributes: set[str] = set()
+     _active_extended_state_attributes: set[str] = set()
+     _pending_extended_contact_attributes: set[str] = set()
++    _active_extended_contact_attributes: set[str] = set()
+     _report_contacts: bool = False
+     _supports_contact_sensors: bool = True
+ 
+@@ -550,6 +561,7 @@ class NewtonManager(PhysicsManager):
+     # Key: (body_pattern, per_world, xform_floats), Value: (label, wp.transform)
+     # identical (body_pattern, per_world, transform) reuses the same site.
+     _cl_pending_sites: dict[tuple[str | None, bool, tuple[float, ...]], tuple[str, wp.transform]] = {}
++    _cl_registered_sites: dict[tuple[str | None, bool, tuple[float, ...]], str] = {}
+ 
+     # Maps each site label to its resolved global or local site entry.
+     _GlobalSite = tuple[int, None]
+@@ -604,6 +616,9 @@ class NewtonManager(PhysicsManager):
+         if not soft:
+             if NewtonManager.backend is not None:
+                 cls.dispatch_event(PhysicsEvent.STOP)
++            NewtonManager._articulation_graph_buffers.clear()
++            NewtonManager._environment_defaults = None
++            cls.end_environment_reuse()
+             # Release the cached collision pipeline, contacts and CUDA graph;
+             # they point at the old model's freed buffers (CUDA 700 on next step).
+             NewtonManager._graph = None
+@@ -774,8 +789,10 @@ class NewtonManager(PhysicsManager):
+     @classmethod
+     def close(cls) -> None:
+         """Clean up Newton physics resources."""
+-        super().close()
+-        cls.clear()
++        try:
++            super().close()
++        finally:
++            cls.clear()
+ 
+     @classmethod
+     def get_scene_data_backend(cls) -> SceneDataBackend | None:
+@@ -804,9 +821,100 @@ class NewtonManager(PhysicsManager):
+         """Check if fabric interface is enabled (not applicable for Newton)."""
+         return False
+ 
++    @classmethod
++    def _is_reusing_stage(cls) -> bool:
++        return PhysicsManager._sim is not None and PhysicsManager._sim.is_reusing_stage
++
++    @classmethod
++    def begin_environment_reuse(cls) -> None:
++        """Prepare fresh wrappers to bind the existing model and captured graph.
++
++        Deferred initial graph capture must finish before environment release.
++        Sensor matches are consumed once per reconstruction, including duplicate
++        declarations of the same sites.
++
++        Raises:
++            RuntimeError: If initial graph capture or pristine property capture has not completed.
++        """
++        cls.validate_environment_release()
++        if cls._environment_defaults is None:
++            raise RuntimeError("Newton environment defaults were not captured before startup events")
++        for flag in cls._environment_defaults.restore(cls.get_model()):
++            cls.add_model_change(flag)
++        cls.end_environment_reuse()
++
++    @classmethod
++    def capture_environment_defaults(cls, owners: Iterable[EnvironmentView]) -> None:
++        """Save configured native properties before startup events on an opted-in stage.
++
++        Args:
++            owners: Initialized environment views. Newton's model owns all physical
++                property arrays, including properties of views outside a scene.
++        """
++        if cls._environment_defaults is None:
++            NewtonManager._environment_defaults = EnvironmentDefaults.capture(cls.get_model())
++
++    @classmethod
++    def validate_environment_release(cls) -> None:
++        """Require deferred capture to finish before removing graph callbacks.
++
++        Raises:
++            RuntimeError: If initial graph capture has not completed.
++        """
++        if cls._graph_capture_pending:
++            raise RuntimeError("Newton must finish graph capture before environment release or reuse")
++
++    @classmethod
++    def release_environment_view_caches(cls) -> None:
++        """Drop native lookup-cache keys that otherwise retain closed view wrappers.
++
++        Newton caches these methods globally with the view instance in each key.
++        Captured kernel arrays are owned separately by the manager and survive.
++        """
++        ArticulationView._get_attribute_array.cache_clear()
++        ArticulationView._get_actuator_dof_mapping.cache_clear()
++
++    @classmethod
++    def end_environment_reuse(cls) -> None:
++        """Clear reconstruction bookkeeping after success or failure."""
++        NewtonManager._reused_imu_sensors.clear()
++        NewtonManager._reused_frame_sensors.clear()
++
++    @classmethod
++    def bind_articulation_graph_buffers(cls, articulation: Articulation) -> None:
++        """Retain or rebind kernel arguments when an articulation initializes.
++
++        The manager owns only raw arrays referenced by physics graph kernels;
++        it never retains the articulation or its data and actuator wrappers.
++
++        Args:
++            articulation: Fully initialized articulation to capture or rebind.
++        """
++        from isaaclab_newton.assets.articulation.graph_buffers import ArticulationGraphBuffers
++
++        key = (type(articulation).__module__, type(articulation).__qualname__, articulation.cfg.prim_path)
++        if cls._is_reusing_stage() and cls._graph is not None:
++            if key not in cls._articulation_graph_buffers:
++                raise ValueError(f"Newton articulation changed during stage reuse: {articulation.cfg.prim_path}")
++            cls._articulation_graph_buffers[key].bind(articulation)
++        else:
++            cls._articulation_graph_buffers[key] = ArticulationGraphBuffers.capture(articulation)
++
++    @classmethod
++    def release_articulation_graph_buffers(cls, articulation: Articulation) -> None:
++        """Release uncaptured arrays when their wrapper closes.
++
++        Args:
++            articulation: Closing articulation whose arrays may be released.
++        """
++        if cls._graph is None and not cls._graph_capture_pending:
++            key = (type(articulation).__module__, type(articulation).__qualname__, articulation.cfg.prim_path)
++            cls._articulation_graph_buffers.pop(key, None)
++
+     @classmethod
+     def clear(cls):
+         """Clear all Newton-specific state (callbacks cleared by super().close())."""
++        cls.release_environment_view_caches()
+         NewtonManager._num_envs = None
+         NewtonManager._solver = None
+         NewtonManager._use_single_state = None
+@@ -823,6 +931,11 @@ class NewtonManager(PhysicsManager):
+         NewtonManager._newton_contact_sensors = {}
+         NewtonManager._newton_frame_transform_sensors = []
+         NewtonManager._newton_imu_sensors = []
++        NewtonManager._imu_sensor_sites = []
++        NewtonManager._frame_sensor_sites = []
++        NewtonManager._articulation_graph_buffers = {}
++        NewtonManager._environment_defaults = None
++        cls.end_environment_reuse()
+         NewtonManager._report_contacts = False
+         NewtonManager._supports_contact_sensors = True
+         NewtonManager._adapter = None
+@@ -850,12 +963,14 @@ class NewtonManager(PhysicsManager):
+         NewtonManager._model_changes = set()
+         NewtonManager._scene_data_backend = None
+         NewtonManager._cl_pending_sites = {}
++        NewtonManager._cl_registered_sites = {}
+         NewtonManager._cl_site_index_map = {}
+         NewtonManager._world_xforms = None
+         NewtonManager._cl_protos = {}
+         NewtonManager._pending_extended_state_attributes = set()
+         NewtonManager._active_extended_state_attributes = set()
+         NewtonManager._pending_extended_contact_attributes = set()
++        NewtonManager._active_extended_contact_attributes = set()
+         for key in [key for key in NewtonManager.views if key[0] is NewtonManager]:
+             del NewtonManager.views[key]
+         cls._solver_specific_clear()
+@@ -952,10 +1067,15 @@ class NewtonManager(PhysicsManager):
+             raise ValueError("per_world site registration requires body_pattern=None.")
+         xform_key = tuple(xform)
+         key = (body_pattern, per_world, xform_key)
++        if cls._is_reusing_stage():
++            if key not in cls._cl_registered_sites:
++                raise ValueError("Newton sensor site changed during stage reuse")
++            return cls._cl_registered_sites[key]
+         if key in cls._cl_pending_sites:
+             return cls._cl_pending_sites[key][0]
+         label = f"ft_{len(cls._cl_pending_sites)}"
+         cls._cl_pending_sites[key] = (label, xform)
++        cls._cl_registered_sites[key] = label
+         return label
+ 
+     @classmethod
+@@ -969,6 +1089,10 @@ class NewtonManager(PhysicsManager):
+         Args:
+             attr: State attribute name (must be in ``State.EXTENDED_ATTRIBUTES``).
+         """
++        if cls._is_reusing_stage():
++            if attr not in cls._active_extended_state_attributes:
++                raise ValueError(f"Newton state attribute changed during stage reuse: {attr}")
++            return
+         cls._pending_extended_state_attributes.add(attr)
+ 
+     @classmethod
+@@ -982,6 +1106,10 @@ class NewtonManager(PhysicsManager):
+         Args:
+             attr: Contact attribute name.
+         """
++        if cls._is_reusing_stage():
++            if attr not in cls._active_extended_contact_attributes:
++                raise ValueError(f"Newton contact attribute changed during stage reuse: {attr}")
++            return
+         cls._pending_extended_contact_attributes.add(attr)
+ 
+     @classmethod
+@@ -1232,7 +1360,9 @@ class NewtonManager(PhysicsManager):
+             synchronize="both",
+             device=device,
+         ):
++            NewtonManager._environment_defaults = None
+             NewtonManager.backend = sim.get_or_create_backend(cfg)
++            NewtonManager._active_extended_contact_attributes |= cls._pending_extended_contact_attributes
+             cls.backend.particle_ranges = cls._particle_ranges
+             cls.backend.model.set_gravity(cls._gravity_vector)
+             if cls._num_envs is not None:
+@@ -1916,6 +2046,12 @@ class NewtonManager(PhysicsManager):
+         """
+         cls._post_actuator_callbacks.append(callback)
+ 
++    @classmethod
++    def unregister_post_actuator_callback(cls, callback: Callable[[], None]) -> None:
++        """Remove a disposable articulation's telemetry callback, if registered."""
++        with contextlib.suppress(ValueError):
++            cls._post_actuator_callbacks.remove(callback)
++
+     @classmethod
+     def register_state_force_callback(cls, callback: Callable[[State], None]) -> None:
+         """Register a graph-safe callback that applies forces before every solver substep.
+@@ -1998,8 +2134,15 @@ class NewtonManager(PhysicsManager):
+ 
+         Invalidate the existing graph when the loop changes. Its replacement is captured
+         immediately after the next requested step runs eagerly.
++
++        During stage reuse the existing count is required and the graph is kept.
+         """
+-        cls._decimation = max(1, decimation)
++        decimation = max(1, decimation)
++        if cls._is_reusing_stage():
++            if decimation != cls._decimation:
++                raise ValueError("Newton decimation changed during stage reuse")
++            return
++        NewtonManager._decimation = decimation
+         if cls._is_all_graphable():
+             cls._invalidate_graph()
+ 
+@@ -2028,6 +2171,8 @@ class NewtonManager(PhysicsManager):
+         :class:`newton.sensors.SensorContact`, which full-matches compiled patterns
+         against model labels.
+ 
++        During stage reuse, returns the existing registration for these expressions.
++
+         Args:
+             body_names_expr: Expression for body names to sense.
+             shape_names_expr: Expression for shape names to sense.
+@@ -2061,6 +2206,11 @@ class NewtonManager(PhysicsManager):
+             _hashable_key(contact_partners_shape_expr),
+         )
+ 
++        if cls._is_reusing_stage():
++            if sensor_key not in cls._newton_contact_sensors:
++                raise ValueError("Newton contact sensor changed during stage reuse")
++            return sensor_key
++
+         with Timer(
+             name="newton_contact_sensor",
+             msg="Contact sensor construction took:",
+@@ -2091,6 +2241,7 @@ class NewtonManager(PhysicsManager):
+ 
+         Creates a :class:`SensorFrameTransform` from pre-resolved shape and reference
+         site indices, appends it to the internal list, and returns its index.
++        During stage reuse, returns an existing registration with the same site order.
+ 
+         Args:
+             shapes: Ordered list of shape indices to measure.
+@@ -2099,6 +2250,16 @@ class NewtonManager(PhysicsManager):
+         Returns:
+             Index of the newly created sensor in :attr:`_newton_frame_transform_sensors`.
+         """
++        references = tuple(reference_sites)
++        if len(references) == 1:
++            references *= len(shapes)
++        sites = (tuple(shapes), references)
++        if cls._is_reusing_stage():
++            for index, retained in enumerate(cls._frame_sensor_sites):
++                if index not in cls._reused_frame_sensors and sites == retained:
++                    cls._reused_frame_sensors.add(index)
++                    return index
++            raise ValueError("Newton frame-transform sites changed during stage reuse")
+         sensor = SensorFrameTransform(
+             cls.backend.model,
+             shapes=shapes,
+@@ -2106,6 +2267,7 @@ class NewtonManager(PhysicsManager):
+         )
+         idx = len(cls._newton_frame_transform_sensors)
+         cls._newton_frame_transform_sensors.append(sensor)
++        cls._frame_sensor_sites.append(sites)
+         logger.info(f"Added frame transform sensor (index={idx}, shapes={len(shapes)})")
+         return idx
+ 
+@@ -2115,6 +2277,7 @@ class NewtonManager(PhysicsManager):
+ 
+         Creates a ``newton.sensors.SensorIMU`` from pre-resolved site indices,
+         appends it to the internal list, and returns its index.
++        During stage reuse, returns an existing registration with the same site order.
+ 
+         Args:
+             sites: Ordered list of site indices (one per environment).
+@@ -2124,6 +2287,12 @@ class NewtonManager(PhysicsManager):
+         """
+         if cls.backend is None:
+             raise RuntimeError("add_imu_sensor called before model finalization (start_simulation).")
++        if cls._is_reusing_stage():
++            for index, retained in enumerate(cls._imu_sensor_sites):
++                if index not in cls._reused_imu_sensors and tuple(sites) == retained:
++                    cls._reused_imu_sensors.add(index)
++                    return index
++            raise ValueError("Newton IMU sites changed during stage reuse")
+         sensor = NewtonSensorIMU(
+             cls.backend.model,
+             sites=sites,
+@@ -2131,5 +2300,6 @@ class NewtonManager(PhysicsManager):
+         )
+         idx = len(cls._newton_imu_sensors)
+         cls._newton_imu_sensors.append(sensor)
++        cls._imu_sensor_sites.append(tuple(sites))
+         logger.info(f"Added IMU sensor (index={idx}, sites={len(sites)})")
+         return idx
+diff --git a/source/isaaclab_newton/isaaclab_newton/renderers/newton_warp_renderer.py b/source/isaaclab_newton/isaaclab_newton/renderers/newton_warp_renderer.py
+index 18b96423c..dea0662df 100644
+--- a/source/isaaclab_newton/isaaclab_newton/renderers/newton_warp_renderer.py
++++ b/source/isaaclab_newton/isaaclab_newton/renderers/newton_warp_renderer.py
+@@ -9,6 +9,7 @@ from __future__ import annotations
+ 
+ import logging
+ import warnings
++import weakref
+ from dataclasses import dataclass
+ from functools import partial
+ from typing import TYPE_CHECKING, Any, NoReturn
+@@ -27,7 +28,11 @@ from .newton_warp_renderer_cfg import NewtonWarpRendererCfg
+ from .segmentation import NewtonSegmentationMapper, NewtonSegmentationMapping
+ 
+ if TYPE_CHECKING:
++    from collections.abc import Sequence
++
++    import numpy as np
+     from isaaclab_ppisp import PpispPipeline
++    from newton._src.sensors.warp_raytrace.types import TextureData
+ 
+     from isaaclab.sensors.camera.camera_data import CameraData
+     from isaaclab.utils.warp import ProxyArray
+@@ -457,6 +462,9 @@ class NewtonWarpRenderer(BaseRenderer):
+         """Pre-physics initialization."""
+         self.cfg = cfg
+         self.newton_sensor: newton.sensors.SensorTiledCamera | None = None
++        self._texture_resources: tuple[wp.Texture2D | None, ...] = ()
++        # Render data whose captured query graphs bind the current texture table.
++        self._render_datas: weakref.WeakSet[RenderData] = weakref.WeakSet()
+         # USD stage captured in ``prepare_cameras``; used by the segmentation mapper to read semantics.
+         self._stage: Any = None
+         # Shared, scene-static segmentation lookup builder, created lazily in ``create_render_data``.
+@@ -506,6 +514,43 @@ class NewtonWarpRenderer(BaseRenderer):
+         """Return the shared Newton model color-writer factory."""
+         return self.backend.create_visual_material_writer
+ 
++    def update_texture_data(self, texture_data: Sequence[TextureData] | None, shape_texture_ids: np.ndarray) -> None:
++        """Update reset-time texture descriptors without leaving captured stale pointers.
++
++        The renderer retains the currently uploaded Texture2D resources independently
++        of the caller's descriptors. Shape count is fixed. A descriptor-table resize
++        invalidates only the captured render queries; same-size updates preserve both allocations.
++
++        Args:
++            texture_data: Descriptors to upload, or None to retain the current table.
++            shape_texture_ids: Texture indices for every model shape, shape (shape_count,).
++
++        Raises:
++            RuntimeError: If the renderer has not been initialized.
++            ValueError: If the shape count differs from the existing render context.
++        """
++        from newton._src.sensors.warp_raytrace.types import TextureData
++
++        if self.newton_sensor is None:
++            raise RuntimeError("Newton texture updates require an initialized renderer.")
++        # Newton exposes texture arrays on its internal render context but has no
++        # texture update API. Keep this installed-backend bridge with the graph owner.
++        context = self.newton_sensor._SensorTiledCamera__render_context
++        if tuple(shape_texture_ids.shape) != tuple(context.shape_texture_ids.shape):
++            raise ValueError("Newton texture updates cannot change the renderer shape count.")
++        if texture_data is not None:
++            resources = tuple(descriptor.texture for descriptor in texture_data)
++            if context.texture_data.shape != (len(texture_data),):
++                # Captured render queries hold the previous table's address.
++                for render_data in self._render_datas:
++                    render_data.graph = None
++                context.texture_data = wp.array(texture_data, dtype=TextureData, device=context.device)
++            else:
++                context.texture_data.assign(texture_data)
++        context.shape_texture_ids.assign(shape_texture_ids)
++        if texture_data is not None:
++            self._texture_resources = resources
++
+     def supported_output_types(self) -> dict[RenderBufferKind, RenderBufferSpec]:
+         """Publish the per-output layout this Newton Warp backend writes.
+         See :meth:`~isaaclab.renderers.base_renderer.BaseRenderer.supported_output_types`."""
+@@ -574,7 +619,9 @@ class NewtonWarpRenderer(BaseRenderer):
+                 RenderBufferKind.INSTANCE_SEGMENTATION, bool(self.cfg.colorize_instance_segmentation)
+             )
+ 
+-        return RenderData(self.newton_sensor, spec, seg_mapper=self._seg_mapper, renderer_cfg=self.cfg)
++        render_data = RenderData(self.newton_sensor, spec, seg_mapper=self._seg_mapper, renderer_cfg=self.cfg)
++        self._render_datas.add(render_data)
++        return render_data
+ 
+     def set_outputs(self, render_data: RenderData, output_data: dict[str, ProxyArray]):
+         """Store output buffers. See :meth:`~isaaclab.renderers.base_renderer.BaseRenderer.set_outputs`."""
+@@ -723,5 +770,6 @@ class NewtonWarpRenderer(BaseRenderer):
+             render_data.newton_sensor = None
+ 
+     def close(self) -> None:
+-        """Release borrowed native handles and SDP bindings after camera cleanup."""
++        """Release borrowed native handles, SDP bindings and uploaded textures after camera cleanup."""
+         self.newton_sensor = self.backend = self._scene_data_provider = self._transform_mapping = None
++        self._texture_resources = ()
+diff --git a/source/isaaclab_physx/isaaclab_physx/assets/articulation/actuator_control.py b/source/isaaclab_physx/isaaclab_physx/assets/articulation/actuator_control.py
+index da1714701..a18ba69ec 100644
+--- a/source/isaaclab_physx/isaaclab_physx/assets/articulation/actuator_control.py
++++ b/source/isaaclab_physx/isaaclab_physx/assets/articulation/actuator_control.py
+@@ -17,6 +17,7 @@ from isaaclab.actuators.actuator_control import ArticulationActuatorControl
+ from isaaclab.actuators.newton.adapter import LightArticulationView, NewtonActuatorSelection
+ from isaaclab.actuators.newton.physx_runtime import PhysxActuatorRuntime
+ from isaaclab.assets.articulation import ordering_kernels
++from isaaclab.sim import SimulationContext
+ from isaaclab.sim.schemas.schemas_actuators import validate_newton_native_actuator_cfgs
+ from isaaclab.sim.utils.queries import find_first_matching_prim
+ from isaaclab.sim.utils.stage import get_current_stage
+@@ -68,6 +69,12 @@ class PhysxActuatorControl(ArticulationActuatorControl):
+         if not native_group_names:
+             return set()
+ 
++        if (sim := SimulationContext.instance()) is not None and sim.is_reusing_stage:
++            raise RuntimeError(
++                "PhysX stage reuse does not support native actuator graphs bound to replaced articulation views. "
++                "Create a fresh simulation, or configure use_newton_actuators=False before the first environment."
++            )
++
+         self._native_actuator_path_active = True
+         articulation._has_newton_actuators = True
+ 
+diff --git a/source/isaaclab_physx/isaaclab_physx/assets/rigid_object_collection/rigid_object_collection.py b/source/isaaclab_physx/isaaclab_physx/assets/rigid_object_collection/rigid_object_collection.py
+index 341d60b62..ac225efff 100644
+--- a/source/isaaclab_physx/isaaclab_physx/assets/rigid_object_collection/rigid_object_collection.py
++++ b/source/isaaclab_physx/isaaclab_physx/assets/rigid_object_collection/rigid_object_collection.py
+@@ -79,9 +79,10 @@ class RigidObjectCollection(BaseRigidObjectCollection):
+         # flag for whether the asset is initialized
+         self._is_initialized = False
+         # spawn the rigid objects
++        reusing_stage = sim_utils.SimulationContext.instance().is_reusing_stage
+         for rigid_body_cfg in self.cfg.rigid_objects.values():
+             # spawn the asset
+-            if rigid_body_cfg.spawn is not None:
++            if rigid_body_cfg.spawn is not None and not reusing_stage:
+                 spawn_path = rigid_body_cfg.spawn.spawn_path or rigid_body_cfg.prim_path
+                 rigid_body_cfg.spawn.func(
+                     spawn_path,
+@@ -90,9 +91,10 @@ class RigidObjectCollection(BaseRigidObjectCollection):
+                     orientation=rigid_body_cfg.init_state.rot,
+                 )
+             # check that spawn was successful
+-            matching_prims = sim_utils.find_matching_prims(rigid_body_cfg.prim_path)
+-            if len(matching_prims) == 0:
+-                raise RuntimeError(f"Could not find prim with path {rigid_body_cfg.prim_path}.")
++            if not reusing_stage:
++                matching_prims = sim_utils.find_matching_prims(rigid_body_cfg.prim_path)
++                if len(matching_prims) == 0:
++                    raise RuntimeError(f"Could not find prim with path {rigid_body_cfg.prim_path}.")
+         # stores object names
+         self._body_names_list = []
+ 
+diff --git a/source/isaaclab_physx/isaaclab_physx/physics/environment_defaults.py b/source/isaaclab_physx/isaaclab_physx/physics/environment_defaults.py
+new file mode 100644
+index 000000000..749974d2e
+--- /dev/null
++++ b/source/isaaclab_physx/isaaclab_physx/physics/environment_defaults.py
+@@ -0,0 +1,181 @@
++# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
++# All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++
++"""Pristine physical properties without references to disposable PhysX views."""
++
++from __future__ import annotations
++
++from collections.abc import Iterable
++from dataclasses import dataclass
++from typing import TYPE_CHECKING, Literal
++
++import numpy as np
++import warp as wp
++
++if TYPE_CHECKING:
++    from omni.physics.tensors import ArticulationView, RigidBodyView, SimulationView
++
++ViewKind = Literal["articulation", "rigid_body"]
++
++_BODY_PROPERTIES = ("masses", "inertias", "coms", "disable_gravities")
++_SHAPE_PROPERTIES = ("material_properties", "contact_offsets", "rest_offsets")
++_JOINT_PROPERTIES = (
++    "dof_limits",
++    "dof_stiffnesses",
++    "dof_dampings",
++    "dof_max_forces",
++    "dof_max_velocities",
++    "dof_armatures",
++    "dof_friction_properties",
++    "dof_drive_model_properties",
++)
++_FIXED_TENDON_PROPERTIES = (
++    "fixed_tendon_stiffnesses",
++    "fixed_tendon_dampings",
++    "fixed_tendon_limit_stiffnesses",
++    "fixed_tendon_limits",
++    "fixed_tendon_rest_lengths",
++    "fixed_tendon_offsets",
++)
++_SPATIAL_TENDON_PROPERTIES = (
++    "spatial_tendon_stiffnesses",
++    "spatial_tendon_dampings",
++    "spatial_tendon_limit_stiffnesses",
++    "spatial_tendon_offsets",
++)
++
++
++@dataclass(frozen=True)
++class _ViewDefaults:
++    kind: ViewKind
++    paths: tuple[str, ...]
++    properties: dict[str, tuple[wp.array, ...]]
++    compliant_material: tuple[wp.array, wp.array] | None
++
++    @classmethod
++    def capture(cls, kind: ViewKind, view: ArticulationView | RigidBodyView) -> _ViewDefaults:
++        fields = list(_BODY_PROPERTIES)
++        if view.max_shapes:
++            fields.extend(_SHAPE_PROPERTIES)
++        if kind == "articulation":
++            if view.max_dofs:
++                fields.extend(_JOINT_PROPERTIES)
++        else:
++            fields.append("disable_simulations")
++        properties = {name: (wp.clone(getattr(view, f"get_{name}")(), device="cpu"),) for name in fields}
++        compliant_material = None
++        if view.max_shapes:
++            values, modes = view.get_compliant_material_properties()
++            compliant_material = (wp.clone(values, device="cpu"), wp.clone(modes, device="cpu"))
++        if kind == "articulation":
++            if view.max_fixed_tendons:
++                properties["fixed_tendon_properties"] = tuple(
++                    wp.clone(getattr(view, f"get_{name}")(), device="cpu") for name in _FIXED_TENDON_PROPERTIES
++                )
++            if view.max_spatial_tendons:
++                properties["spatial_tendon_properties"] = tuple(
++                    wp.clone(getattr(view, f"get_{name}")(), device="cpu") for name in _SPATIAL_TENDON_PROPERTIES
++                )
++        return cls(kind, tuple(view.prim_paths), properties, compliant_material)
++
++    def restore(self, simulation: SimulationView) -> None:
++        if self.kind == "articulation":
++            view = simulation.create_articulation_view(list(self.paths))
++        else:
++            view = simulation.create_rigid_body_view(list(self.paths))
++        if tuple(view.prim_paths) != self.paths:
++            raise RuntimeError("PhysX property view paths changed during stage reuse")
++        material_unchanged = False
++        if self.compliant_material is not None:
++            # The setter also requires friction-combine mode, which no native
++            # getter exposes. Preserve unchanged compliance instead of inventing
++            # that mode or passing the getter's incompatible two-column layout.
++            current = view.get_compliant_material_properties()
++            if any(
++                not np.array_equal(actual.numpy(), expected.numpy())
++                for actual, expected in zip(current, self.compliant_material, strict=True)
++            ):
++                raise RuntimeError(
++                    "PhysX compliant material properties changed; stage reuse cannot restore them"
++                    " without a native friction-combine-mode getter"
++                )
++            material_unchanged = np.array_equal(
++                view.get_material_properties().numpy(), self.properties["material_properties"][0].numpy()
++            )
++            # Rigid contacts report infinite stiffness; unused shape slots are
++            # zero-padded. Only finite positive stiffness enables compliance.
++            # The ordinary material setter also clears damping and combine modes.
++            values = self.compliant_material[0].numpy()
++            stiffness = values[..., 0]
++            if not material_unchanged and (
++                np.any(np.isfinite(stiffness) & (stiffness > 0))
++                or np.any(values[..., 1] != 0)
++                or np.any(self.compliant_material[1].numpy() != 0)
++            ):
++                raise RuntimeError(
++                    "PhysX ordinary material properties changed with compliant contacts or non-average combine modes;"
++                    " stage reuse requires a fresh simulation"
++                )
++        indices = wp.array(np.arange(view.count, dtype=np.uint32), dtype=wp.uint32, device="cpu")
++        for name, arrays in self.properties.items():
++            if name == "material_properties" and material_unchanged:
++                continue
++            getattr(view, f"set_{name}")(*arrays, indices=indices)
++
++
++@dataclass(frozen=True)
++class EnvironmentDefaults:
++    """CPU property copies retained by the simulation, without old wrapper ownership.
++
++    Capture after initial asset setup and before startup randomization. Restore
++    before constructing replacement wrappers, so schema-inherited joint settings
++    and each event term see the same baseline as a fresh environment. Runtime
++    poses, velocities and controller targets are intentionally left to task reset.
++    Compliant contact values and their combine modes must remain unchanged:
++    PhysX exposes no getter for the friction combine mode their setter requires.
++    Ordinary material changes are also unsupported with compliant contacts or
++    non-average observable combine modes: their setter clears damping and modes.
++    Friction-combine preservation cannot be verified without a native getter.
++    Unchanged materials are left untouched.
++    """
++
++    views: tuple[_ViewDefaults, ...]
++    gravity: tuple[float, float, float]
++
++    @classmethod
++    def capture(
++        cls, simulation: SimulationView, views: Iterable[tuple[ViewKind, ArticulationView | RigidBodyView]]
++    ) -> EnvironmentDefaults:
++        """Copy supported native properties from initialized asset views.
++
++        Args:
++            simulation: Retained native PhysX simulation view.
++            views: View kinds and initialized native asset views, including collections.
++
++        Returns:
++            Owned property arrays and native path declarations.
++
++        Raises:
++            RuntimeError: If the native scene gravity is unavailable.
++        """
++        captured: dict[tuple[ViewKind, tuple[str, ...]], _ViewDefaults] = {}
++        for kind, view in views:
++            key = (kind, tuple(view.prim_paths))
++            if key not in captured:
++                captured[key] = _ViewDefaults.capture(kind, view)
++        gravity = simulation.get_gravity()
++        if gravity is None:
++            raise RuntimeError("Cannot capture PhysX environment defaults without native scene gravity")
++        return cls(tuple(captured.values()), (float(gravity[0]), float(gravity[1]), float(gravity[2])))
++
++    def restore(self, simulation: SimulationView) -> None:
++        """Restore properties through temporary views while preserving native physics.
++
++        Args:
++            simulation: The same running native PhysX simulation view used at capture.
++        """
++        for view in self.views:
++            view.restore(simulation)
++        simulation.set_gravity(self.gravity)
+diff --git a/source/isaaclab_physx/isaaclab_physx/physics/physx_manager.py b/source/isaaclab_physx/isaaclab_physx/physics/physx_manager.py
+index 4376a8b80..bbef14581 100644
+--- a/source/isaaclab_physx/isaaclab_physx/physics/physx_manager.py
++++ b/source/isaaclab_physx/isaaclab_physx/physics/physx_manager.py
+@@ -16,7 +16,7 @@ import os
+ import re
+ import time
+ import warnings
+-from collections.abc import Callable, Sequence
++from collections.abc import Callable, Iterable, Sequence
+ from datetime import datetime
+ from enum import Enum
+ from typing import TYPE_CHECKING, Any, ClassVar
+@@ -52,8 +52,9 @@ from .physx_manager_cfg import PhysxBackendCfg
+ 
+ if TYPE_CHECKING:
+     from isaaclab.scene_data.deformable_discovery import DeformableStageEntry
+-    from isaaclab.sim.simulation_context import SimulationContext
++    from isaaclab.sim.simulation_context import EnvironmentView, SimulationContext
+ 
++    from .environment_defaults import EnvironmentDefaults, ViewKind
+     from .physx_manager_cfg import PhysxCfg
+ 
+ __all__ = ["IsaacEvents", "PhysxManager"]
+@@ -380,6 +381,8 @@ class PhysxManager(PhysicsManager):
+     _callback_exception: ClassVar[Exception | None] = None
+     _gpu_articulation_aliasing_tally: ClassVar[dict[int, dict[str, tuple[int, int]]]] = {}
+     _gpu_articulation_aliasing_warning_logged: ClassVar[set[int]] = set()
++    _environment_defaults: ClassVar[EnvironmentDefaults | None] = None
++    _environment_gravity_cfg: ClassVar[tuple[float, float, float] | None] = None
+ 
+     class _SimManagerStub:
+         """No-op stub for Isaac Sim APIs expecting simulation_manager_interface."""
+@@ -640,6 +643,7 @@ class PhysxManager(PhysicsManager):
+ 
+         # Now invalidate views (they're already disconnected from PhysX)
+         cls._invalidate_views()
++        cls._scene_data_backend = None
+         cls._subscriptions.clear()
+ 
+         # Notify listeners that prims are being deleted (safe now since PhysX is detached)
+@@ -673,6 +677,57 @@ class PhysxManager(PhysicsManager):
+             raise RuntimeError("PhysxManager has not been initialized yet.")
+         physics_sim_view.set_gravity(carb.Float3(*gravity))
+ 
++    @classmethod
++    def capture_environment_defaults(cls, owners: Iterable[EnvironmentView]) -> None:
++        """Save pristine native properties before startup/reset randomization.
++
++        Args:
++            owners: Initialized environment owners registered with the simulation.
++                Scene membership is not required.
++        """
++        if cls._environment_defaults is not None:
++            return
++
++        from isaaclab_physx.assets import Articulation, RigidObject, RigidObjectCollection
++
++        from .environment_defaults import EnvironmentDefaults
++
++        views: list[tuple[ViewKind, omni.physics.tensors.ArticulationView | omni.physics.tensors.RigidBodyView]] = []
++        for owner in owners:
++            if isinstance(owner, Articulation):
++                views.append(("articulation", owner.root_view))
++            elif isinstance(owner, (RigidObject, RigidObjectCollection)):
++                views.append(("rigid_body", owner.root_view))
++        cls._environment_defaults = EnvironmentDefaults.capture(cls.get_physics_sim_view(), views)
++        cls._environment_gravity_cfg = tuple(PhysicsManager._sim.cfg.gravity)
++
++    @classmethod
++    def begin_environment_reuse(cls) -> None:
++        """Restore original physical properties before replacement wrappers read defaults."""
++        if cls._environment_defaults is None:
++            raise RuntimeError("PhysX stage reuse requires captured environment defaults")
++        cls._environment_defaults.restore(cls.get_physics_sim_view())
++        PhysicsManager._sim.cfg.gravity = cls._environment_gravity_cfg
++
++    @classmethod
++    def edit_stage(cls, edit: Callable[[], None]) -> None:
++        """Refresh live PhysX after a headless, between-environment USD edit.
++
++        Two positive integration steps are intentional. The first drains restored
++        properties while their bodies still exist (pending COM writes otherwise
++        corrupt replacement bodies); the second initializes new GPU transforms
++        before asset wrappers read them. Neither step is a training transition.
++        """
++        cls.step()
++        cls._invalidate_views()
++        omni.physics.tensors.reset()
++        edit()
++        omni.physx.get_physx_simulation_interface().flush_changes()
++        omni.physics.tensors.reset()
++        cls._bind_simulation_view(PhysicsManager._sim, cls._stage_id)
++        cls._view_created = True
++        cls.step()
++
+     @classmethod
+     def get_physics_sim_device(cls) -> str:
+         """Get the physics simulation device (Isaac Sim compatibility alias)."""
+@@ -983,6 +1038,31 @@ class PhysxManager(PhysicsManager):
+                 exc_info=True,
+             )
+ 
++    @classmethod
++    def _bind_simulation_view(cls, sim: SimulationContext, stage_id: int) -> None:
++        """Register the complete tensor view and its scene-data rigid bodies on a loaded stage."""
++        cls.backend = sim.get_or_create_backend(PhysxBackendCfg(stage_id=stage_id))
++        cls._scene_data_backend.backend = cls.backend
++        # omni.physics.tensors logs errors for an empty selection, so static scenes skip the request.
++        prims = Usd.PrimRange.Stage(sim.stage, Usd.TraverseInstanceProxies())
++        if any(prim.HasAPI(UsdPhysics.RigidBodyAPI) for prim in prims):
++            view = cls.backend.simulation_view.create_rigid_body_view("/**")
++            # PhysX returns a wrapper with no native handle for an empty selection.
++            cls._scene_data_backend._rigid_body_view = view if view._backend is not None else None
++            if view._backend is not None:
++                # Wildcard bindings expose articulation aliases; publish the actual root-link paths.
++                native = cls.backend.simulation_view
++                paths = view.prim_paths
++                articulation_type = omni.physics.tensors.ObjectType.Articulation
++                roots = [path for path in paths if native.get_object_type(path) == articulation_type]
++                if roots:
++                    articulations = native.create_articulation_view(roots)
++                    links = (body_paths[0] for body_paths in articulations.link_paths)
++                    aliases = dict(zip(articulations.prim_paths, links, strict=True))
++                    cls._scene_data_backend._rigid_body_view = native.create_rigid_body_view(
++                        [aliases.get(path, path) for path in paths]
++                    )
++
+     @classmethod
+     def _warmup_and_create_views(cls) -> None:
+         """Warm-start physics and create simulation views."""
+@@ -1023,27 +1103,7 @@ class PhysxManager(PhysicsManager):
+             return
+ 
+         # Register the complete tensor view only after PhysX has loaded the stage.
+-        cls.backend = sim.get_or_create_backend(PhysxBackendCfg(stage_id=stage_id))
+-        cls._scene_data_backend.backend = cls.backend
+-        # omni.physics.tensors logs errors for an empty selection, so static scenes skip the request.
+-        prims = Usd.PrimRange.Stage(sim.stage, Usd.TraverseInstanceProxies())
+-        if any(prim.HasAPI(UsdPhysics.RigidBodyAPI) for prim in prims):
+-            view = cls.backend.simulation_view.create_rigid_body_view("/**")
+-            # PhysX returns a wrapper with no native handle for an empty selection.
+-            cls._scene_data_backend._rigid_body_view = view if view._backend is not None else None
+-            if view._backend is not None:
+-                # Wildcard bindings expose articulation aliases; publish the actual root-link paths.
+-                native = cls.backend.simulation_view
+-                paths = view.prim_paths
+-                articulation_type = omni.physics.tensors.ObjectType.Articulation
+-                roots = [path for path in paths if native.get_object_type(path) == articulation_type]
+-                if roots:
+-                    articulations = native.create_articulation_view(roots)
+-                    links = (body_paths[0] for body_paths in articulations.link_paths)
+-                    aliases = dict(zip(articulations.prim_paths, links, strict=True))
+-                    cls._scene_data_backend._rigid_body_view = native.create_rigid_body_view(
+-                        [aliases.get(path, path) for path in paths]
+-                    )
++        cls._bind_simulation_view(sim, stage_id)
+ 
+         # Final update after view creation
+         physx.update_simulation(cls.get_physics_dt(), 0.0)
+@@ -1058,6 +1118,8 @@ class PhysxManager(PhysicsManager):
+     @classmethod
+     def _invalidate_views(cls) -> None:
+         """Invalidate and clear simulation views."""
++        cls._environment_defaults = None
++        cls._environment_gravity_cfg = None
+         for key in [key for key in cls.views if key[0] is cls]:
+             del cls.views[key]
+         cls._gpu_articulation_aliasing_tally.clear()
+diff --git a/source/isaaclab_physx/isaaclab_physx/renderers/isaac_rtx_renderer.py b/source/isaaclab_physx/isaaclab_physx/renderers/isaac_rtx_renderer.py
+index c49d3f51d..7d3f471c1 100644
+--- a/source/isaaclab_physx/isaaclab_physx/renderers/isaac_rtx_renderer.py
++++ b/source/isaaclab_physx/isaaclab_physx/renderers/isaac_rtx_renderer.py
+@@ -7,6 +7,7 @@
+ 
+ from __future__ import annotations
+ 
++import hashlib
+ import json
+ import logging
+ import math
+@@ -359,15 +360,15 @@ class IsaacRtxRenderer(BaseRenderer):
+             if not cam_prim.IsA(UsdGeom.Camera):
+                 raise RuntimeError(f"Prim at path '{cam_prim_path}' is not a Camera.")
+ 
+-        # Unique UUID name so concurrent tiled cameras and sequential env create/destroy
+-        # cycles in one Kit process do not reuse a stale Replicator / SyntheticData activation.
+-        # ``uuid4().hex`` (no hyphens) prefixed with ``rp_`` is a valid USD identifier.
+-        # Collision risk is negligible: uuid4 provides 122 random bits, so the birthday-paradox
+-        # chance among n names is ~n^2 / 2^123 (e.g. ~10^-25 for a million names).
++        # Reuse the base path after cleanup to avoid unbounded RTX caches keyed by product name.
++        # An explicit name still creates a new product; Replicator chooses the next free USD
++        # path when another owner with the same layout is alive.
++        layout = json.dumps((cam_prim_paths, (spec.cfg.width, spec.cfg.height)))
++        product_name = "rp_" + hashlib.sha256(layout.encode()).hexdigest()[:24]
+         rp = rep.create.render_product_tiled(
+             cameras=cam_prim_paths,
+             tile_resolution=(spec.cfg.width, spec.cfg.height),
+-            name=f"rp_{uuid.uuid4().hex}",
++            name=product_name,
+         )
+ 
+         # Apply background color as per-render-product USD attributes so each render product gets its own
+diff --git a/source/isaaclab_visualizers/isaaclab_visualizers/kit/kit_visualizer.py b/source/isaaclab_visualizers/isaaclab_visualizers/kit/kit_visualizer.py
+index 3fd19e17a..a262a3fee 100644
+--- a/source/isaaclab_visualizers/isaaclab_visualizers/kit/kit_visualizer.py
++++ b/source/isaaclab_visualizers/isaaclab_visualizers/kit/kit_visualizer.py
+@@ -49,6 +49,7 @@ from .kit_visualizer_cfg import KitVisualizerCfg
+ logger = logging.getLogger(__name__)
+ 
+ if TYPE_CHECKING:
++    from isaaclab.scene import InteractiveScene
+     from isaaclab.scene_data import SceneDataProvider
+ 
+ _DEFAULT_VIEWPORT_NAME = "Visualizer Viewport"
+@@ -93,13 +94,6 @@ class KitVisualizer(BaseVisualizer):
+         # Lazy Replicator render product + annotator for render_rgb_array().
+         self._rgb_render_product = None
+         self._rgb_annotator = None
+-        self._camera_sensor = None
+-        self._camera_sensor_indices: list[int] = []
+-        self._camera_env_indices: list[int] = []
+-        self._camera_is_owned = False
+-        self._streaming_camera_key: tuple | None = None
+-        self._generated_camera_prim_paths: list[str] = []
+-        self._last_streaming_composite: np.ndarray | None = None
+         self._generated_camera_xform_ops: dict[str, tuple[UsdGeom.XformOp, UsdGeom.XformOp]] = {}
+         self._generated_camera_pose_cache: dict[str, tuple[float, ...]] = {}
+         self._camera_image_provider = None
+@@ -116,6 +110,29 @@ class KitVisualizer(BaseVisualizer):
+         # Camera tracking state (replaces ViewportCameraController)
+         self._interactive_scene = None  # set from SimulationContext._interactive_scene in initialize()
+         self._viewer_origin: torch.Tensor | None = None  # world-space origin offset for eye/lookat
++        self.kit_manager_visualizers: dict = {}
++
++    def detach_scene(self) -> None:
++        """Release scene tracking and plot widgets while preserving the Kit viewport."""
++        from isaaclab.sim import SimulationContext
++
++        super().detach_scene()
++        self._interactive_scene = None
++        self._viewer_origin = None
++        if self._camera_image_provider is not None:
++            # Replace a possible borrowed GPU pointer before releasing its backing tensor.
++            self._camera_image_provider.set_bytes_data(bytes(4), [1, 1])
++        self._camera_gpu_upload_tensor = None
++        sim = SimulationContext.instance()
++        if sim is not None:
++            for widget in self.kit_manager_visualizers.values():
++                sim.vis_marker_registry.clear_debug_vis_callback(widget)
++        self.kit_manager_visualizers.clear()
++
++    def attach_scene(self, scene: InteractiveScene) -> None:
++        """Attach fresh scene wrappers without changing the current viewport pose."""
++        super().attach_scene(scene)
++        self._interactive_scene = scene
+ 
+     # ---- Lifecycle ------------------------------------------------------------------------
+ 
+@@ -425,7 +442,7 @@ class KitVisualizer(BaseVisualizer):
+             ManagerLiveVisualizerCfg,
+         )
+ 
+-        self.kit_manager_visualizers: dict[str, ManagerLiveVisualizer | DirectScalarLiveVisualizer] = {
++        self.kit_manager_visualizers = {
+             name: ManagerLiveVisualizer(
+                 manager=mgr,
+                 cfg=ManagerLiveVisualizerCfg(
+diff --git a/source/isaaclab_visualizers/isaaclab_visualizers/newton/newton_visualizer.py b/source/isaaclab_visualizers/isaaclab_visualizers/newton/newton_visualizer.py
+index 4f80e04c1..ba326302b 100644
+--- a/source/isaaclab_visualizers/isaaclab_visualizers/newton/newton_visualizer.py
++++ b/source/isaaclab_visualizers/isaaclab_visualizers/newton/newton_visualizer.py
+@@ -146,6 +146,7 @@ def _apply_newton_icon(window) -> None:
+ if TYPE_CHECKING:
+     from newton import State
+ 
++    from isaaclab.scene import InteractiveScene
+     from isaaclab.scene_data import SceneDataProvider
+ 
+ 
+@@ -839,6 +840,11 @@ class NewtonViewerGL(_NewtonViewerUIMixin, ViewerGL):
+             update_frequency: Viewer refresh cadence in simulation frames.
+             **kwargs: Keyword arguments forwarded to ``ViewerGL``.
+         """
++        import pyglet
++
++        # Closing the last GL window marks pyglet's process-wide loop exited.
++        # A new simulation owns a new window and must restart that loop.
++        pyglet.app.event_loop.has_exit = False
+         super().__init__(*args, **kwargs)
+         self._paused_training = False
+         self._reset_requested = False
+@@ -1120,22 +1126,22 @@ class NewtonVisualizer(BaseVisualizer):
+         self._last_camera_pose: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+         self._headless_no_viewer = False
+         self._resolved_visible_env_ids: list[int] | None = None
+-        self._camera_sensor = None
+-        self._camera_sensor_indices: list[int] = []
+-        self._camera_env_indices: list[int] = []
+-        self._camera_is_owned = False
+-        self._generated_camera_prim_paths: list[str] = []
+         self._viewer_picking_binding = self._ViewerPickingBinding()
+         self._picking_enabled = False
+-        self._streaming_camera_key: tuple | None = None
+         self._live_plots_manager_visible: dict[str, bool] = {}
+-        self._last_streaming_composite: np.ndarray | None = None
+         self._composite_step: int = -1
+         self._scene_cameras: dict = {}
+         self._scene_camera_names: list[str] = []
+         self._active_camera_idx: int = 0
+         self._pending_mesh_submissions: dict[str, _MeshSubmission] = {}
+ 
++    def detach_scene(self) -> None:
++        """Drop scene camera references and images while preserving the native viewer."""
++        super().detach_scene()
++        self._scene_cameras.clear()
++        self._scene_camera_names.clear()
++        self._composite_step = -1
++
+     # ------------------------------------------------------------------
+     # Shared lifecycle
+     # ------------------------------------------------------------------
+@@ -1403,8 +1409,8 @@ class NewtonVisualizer(BaseVisualizer):
+ 
+         The reference is cleared in a ``finally`` block so an unusable viewer
+         is never retained, while the teardown failure itself still reaches the
+-        caller. ``ViewerGL.close()`` is intentionally not called because its
+-        renderer cannot be recreated reliably in the same Kit process.
++        caller. GL viewers also close their native window; their constructor
++        restarts pyglet's event loop when the next simulation creates a viewer.
+         """
+         viewer = self._viewer
+         if viewer is None:
+@@ -1414,8 +1420,7 @@ class NewtonVisualizer(BaseVisualizer):
+                 # Keep the stable callback registered: captured graphs replay
+                 # its now-neutral device inputs without retaining the viewer.
+                 self._viewer_picking_binding.deactivate()
+-            if isinstance(viewer, NewtonViewerRTX):
+-                viewer.close()
++            viewer.close()
+         finally:
+             self._viewer = None
+ 
+@@ -1988,6 +1993,29 @@ class NewtonGLVisualizer(NewtonVisualizer):
+         self._custom_camera: object | None = None
+         self._custom_camera_indices: list[int] = []
+ 
++    def detach_scene(self) -> None:
++        """Detach dropdown sensors while keeping the optional Custom camera alive."""
++        super().detach_scene()
++        self._scene_camera_map.clear()
++        self._streaming_camera_choices.clear()
++        if self._viewer is not None and self._viewer._image_logger is not None:
++            self._viewer._image_logger.clear_matching(lambda name: name == "Streaming View")
++
++    def attach_scene(self, scene: InteractiveScene) -> None:
++        """Restore the camera dropdown against fresh sensors without recreating the viewer."""
++        from isaaclab.sensors.camera import Camera
++
++        super().attach_scene(scene)
++        self._scene_camera_map = {name: camera for name, camera in scene.sensors.items() if isinstance(camera, Camera)}
++        choices = list(self._scene_camera_map)
++        if self._custom_camera is not None:
++            choices.insert(0, "Custom")
++        self._streaming_camera_choices = choices
++        selected = next(
++            (name for name, camera in self._scene_camera_map.items() if camera is self._camera_sensor), "Custom"
++        )
++        self._streaming_camera_selection = choices.index(selected) if selected in choices else 0
++
+     def initialize(self, scene_data_provider: SceneDataProvider) -> None:
+         """Initialize the GL visualizer and build the streaming camera dropdown.
+ 
+diff --git a/source/isaaclab_visualizers/isaaclab_visualizers/rerun/rerun_visualizer.py b/source/isaaclab_visualizers/isaaclab_visualizers/rerun/rerun_visualizer.py
+index ff8a16a40..f8d14a013 100644
+--- a/source/isaaclab_visualizers/isaaclab_visualizers/rerun/rerun_visualizer.py
++++ b/source/isaaclab_visualizers/isaaclab_visualizers/rerun/rerun_visualizer.py
+@@ -323,14 +323,7 @@ class RerunVisualizer(BaseVisualizer):
+         self.backend = None
+         self._last_camera_pose: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+         self._resolved_visible_env_ids: list[int] | None = None
+-        self._camera_sensor = None
+-        self._camera_sensor_indices: list[int] = []
+-        self._camera_env_indices: list[int] = []
+-        self._camera_is_owned = False
+-        self._generated_camera_prim_paths: list[str] = []
+         self._streaming_view_active: bool = False
+-        self._streaming_camera_key: tuple | None = None
+-        self._last_streaming_composite: np.ndarray | None = None
+ 
+     def initialize(self, scene_data_provider: SceneDataProvider) -> None:
+         """Initialize rerun viewer and bind scene data provider.
+diff --git a/source/isaaclab_visualizers/isaaclab_visualizers/viser/viser_visualizer.py b/source/isaaclab_visualizers/isaaclab_visualizers/viser/viser_visualizer.py
+index ea402472f..a8d43af2e 100644
+--- a/source/isaaclab_visualizers/isaaclab_visualizers/viser/viser_visualizer.py
++++ b/source/isaaclab_visualizers/isaaclab_visualizers/viser/viser_visualizer.py
+@@ -350,13 +350,6 @@ class ViserVisualizer(BaseVisualizer):
+         self._live_plots_checkboxes: dict[str, Any] = {}  # unused; kept for subclass compatibility
+         self._paused_rendering = False
+         self._paused_simulation = False
+-        self._camera_sensor = None
+-        self._camera_sensor_indices: list[int] = []
+-        self._camera_env_indices: list[int] = []
+-        self._camera_is_owned = False
+-        self._generated_camera_prim_paths: list[str] = []
+-        self._streaming_camera_key: tuple | None = None
+-        self._last_streaming_composite: np.ndarray | None = None
+ 
+     def initialize(self, scene_data_provider: SceneDataProvider) -> None:
+         """Initialize viewer resources and bind scene data provider.

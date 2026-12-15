@@ -1,0 +1,5 @@
+# The RDMA image only needs its build files.
+# Exclude local training logs, checkpoints and credentials from the context.
+**
+!docker/
+!docker/**

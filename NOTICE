@@ -1,0 +1,16 @@
+Isaac Lab stage-reuse patch
+==========================
+
+patches/isaaclab-stage-reuse.patch contains changes and source context for
+Isaac Lab v3.0.0 at commit e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4:
+https://github.com/isaac-sim/IsaacLab/tree/e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4
+
+Copyright (c) 2022-2026, The Isaac Lab Project Developers
+(https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+All rights reserved.
+
+NVIDIA's modifications add opt-in simulation-stage reuse, environment and sensor
+lifecycle hooks, backend property restoration, and renderer resource management.
+The patch and its source context retain BSD-3-Clause terms, reproduced in
+licenses/isaaclab/LICENSE. patches/isaaclab-stage-reuse.json records the source
+revision, patch hash and resulting file hashes.
