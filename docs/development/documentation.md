@@ -9,8 +9,8 @@ After cloning this repository and fetching its Git LFS assets, it builds on a
 CPU-only machine without Isaac Sim, Torch or a DexRL checkout. Search,
 light/dark themes, copyable examples and the
 interactive replay visualizer are included. Site assets are served locally,
-with system fonts and no repository-statistics API requests. The robot icon and
-wordmark retain the dashboard identity; the title and visual story follow the
+with system fonts and no repository-statistics API requests. The navbar shows the
+drawn DexScale mark and wordmark; the title and visual story follow the
 project website, overview video and paper.
 
 ## Install documentation tools

@@ -21,11 +21,13 @@
     <figcaption><span>RIZON–SHARPA / LIFT</span><span>Learned policy · simulation footage</span></figcaption>
   </figure>
 </section>
-<div class="dex-package-strip" aria-label="Framework layers">
-  <span><b>Isaac Lab</b> Define the world</span><i aria-hidden="true">→</i>
-  <span><b>DexRL</b> Define the learning</span><i aria-hidden="true">→</i>
-  <span><b>DexScale</b> Run the experiment</span>
-</div>
+<nav class="dex-package-strip" aria-label="Framework layers">
+  <a href="https://isaac-sim.github.io/IsaacLab/"><b>Isaac Lab <span aria-hidden="true">↗</span></b> Simulate the world</a><i aria-hidden="true">→</i>
+  <a href="https://nvlabs.github.io/Fabrics/"><b>Fabrics <span aria-hidden="true">↗</span></b> Shape the motion</a><i aria-hidden="true">→</i>
+  <a href="https://nvlabs.github.io/DexRL/"><b>DexRL <span aria-hidden="true">↗</span></b> Define the learning</a><i aria-hidden="true">→</i>
+  <a href="https://nvlabs.github.io/Dex/"><b>Dex <span aria-hidden="true">↗</span></b> Build, train and deploy the task</a><i aria-hidden="true">→</i>
+  <span aria-current="page"><b>DexScale</b> Run it at scale</span>
+</nav>
 ```
 
 
