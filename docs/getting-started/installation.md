@@ -31,8 +31,8 @@ between standalone learning and the distributed runtime.
 | --- | --- |
 | Operating system | Linux x86_64; the runtime uses POSIX shared memory and semaphores |
 | Python | Python 3.12 for the release simulator stack |
-| GPU runtime | NVIDIA driver 580.65.06 or newer, CUDA-enabled PyTorch and Isaac Sim 6.2.0.0 |
-| Isaac Lab | v3.0.0 with the native stage-reuse patch shipped with this DexScale revision |
+| GPU runtime | NVIDIA driver 580.65.06 or newer, CUDA-enabled PyTorch and Isaac Sim 6.3.0.0 |
+| Isaac Lab | The v3.1.0 release recorded in the patch manifest, with the native stage-reuse patch shipped with this DexScale revision |
 | Learning library | A compatible DexRL installation, including its replay composition APIs |
 | Task packages | Install any external environment, model and asset dependencies required by your task |
 | Installation tools | `git`, `git-lfs` and `uv`; Docker and the NVIDIA Container Toolkit for the container route |
@@ -78,8 +78,9 @@ No local simulator is needed merely to send control commands.
 
 Use the [README's local setup](../../README.md#local-environment) for the complete
 simulator installation. Run subsequent commands with that environment active
-and its `python`. Do not run `uv run` or `uv sync` inside the Lab checkout: they
-can restore Lab's locked dependency versions over packages you install later.
+and its `python`. Do not repeat `uv run` or `uv sync` inside the Lab checkout
+after installing the application packages: they can restore Lab's locked
+dependency versions over those packages.
 
 If the simulator and other runtime dependencies are already prepared, install
 your DexRL and DexScale source checkouts into that environment. From dex-scale:
@@ -106,7 +107,7 @@ Dex's patches coexist with stage reuse; on a fresh installation apply Dex's
 patches first, then stage reuse. The full DexScale CPU test suite exercises Dex
 recipes and fabrics-sim asset trees, so it also needs the add-on even if your
 own task uses only Isaac Lab. Task assets and recipe choices are documented in
-the [Dex release README](https://github.com/NVlabs/Dex/tree/release/1.0.0#installation).
+the [Dex release README](https://github.com/NVlabs/Dex/tree/release/1.1.0#installation).
 
 Before the first Isaac Sim launch, review and accept NVIDIA's Isaac Sim EULA.
 For unattended startup, set `export OMNI_KIT_ACCEPT_EULA=YES` in the environment
@@ -120,7 +121,7 @@ launches this path must describe the server's filesystem.
 
 ### Apply the native Isaac Lab patch
 
-The source base is Isaac Lab `v3.0.0`, with no prerequisite reverts. The
+The source base is the Isaac Lab v3.1.0 release, with no prerequisite reverts. The
 [patch manifest](../../patches/isaaclab-stage-reuse.json) records the full base
 commit and source hashes. Follow the
 [source preparation instructions](../../patches/README.md#prepare-the-source-base)

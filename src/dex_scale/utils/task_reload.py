@@ -25,6 +25,7 @@ _PROTECTED = frozenset(
         "dex_rl",
         "isaaclab",
         "isaaclab_physx",
+        "isaaclab_isaacsim",
         "isaaclab_newton",
         "isaacsim",
         "omni",

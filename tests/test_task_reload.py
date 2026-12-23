@@ -43,7 +43,10 @@ def test_runtime_failure_is_not_swallowed(task_modules):
         reload_task_modules(["task_reward", "task_consumer"])
 
 
-@pytest.mark.parametrize("names", ["my_task", ["omni.usd"], ["torch"], ["my_task", "my_task"], ["x.*"], [1]])
+@pytest.mark.parametrize("names", [
+    "my_task", ["omni.usd"], ["torch"], ["isaaclab_isaacsim.physics.physx_manager"],
+    ["my_task", "my_task"], ["x.*"], [1],
+])
 def test_bad_requests_rejected(names):
     with pytest.raises(ValueError):
         validate_reload_modules(names)

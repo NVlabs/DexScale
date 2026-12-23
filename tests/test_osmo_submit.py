@@ -332,10 +332,10 @@ def test_workflows_restore_resources_and_keep_required_rdma(filename, count, mem
         assert task["environment"]["DEX_ENABLE_CAMERAS"] == "0"
         assert "DEX_ASSETS_DIR" not in task["environment"]
         assert "inputs" not in task
-        assert task["environment"]["DEX_SCALE_BRANCH"] == "release/1.0.0"
-        assert task["environment"]["DEX_RL_BRANCH"] == "release/1.0.0"
-        assert task["environment"]["DEX_BRANCH"] == "release/1.0.0"
-        assert task["environment"]["DEX_FABRICS_BRANCH"] == "release/1.0.0"
+        assert task["environment"]["DEX_SCALE_BRANCH"] == "release/1.1.0"
+        assert task["environment"]["DEX_RL_BRANCH"] == "release/1.1.0"
+        assert task["environment"]["DEX_BRANCH"] == "release/1.1.0"
+        assert task["environment"]["DEX_FABRICS_BRANCH"] == "release/1.1.0"
         assert task["environment"]["NCCL_IB_HCA"] == "mlx5"
         assert task["environment"]["NCCL_NET"] == "NCCL RDMA Plugin v8"
         assert task["environment"]["NCCL_BUFFSIZE"] == "8388608"

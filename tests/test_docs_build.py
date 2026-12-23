@@ -222,7 +222,7 @@ class DocumentationBuildTests(unittest.TestCase):
             (root / "example.py").write_text("pass\n")
             with patch.multiple(build_site, ROOT=root, DOCS=source.parent):
                 actual = build_site.rewrite_links("[Source](../example.py)", source, "index.md", {source: "index.md"})
-            self.assertIn("https://git.example.org/dex/dex_scale/blob/release%2F1.0.0/example.py", actual)
+            self.assertIn("https://git.example.org/dex/dex_scale/blob/release%2F1.1.0/example.py", actual)
 
     def test_external_build_requires_companion_urls(self) -> None:
         with patch.dict(os.environ, {"DOCS_REPOSITORY_URL": "https://github.com/example/dex-scale"}, clear=True):

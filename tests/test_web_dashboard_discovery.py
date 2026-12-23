@@ -1,6 +1,7 @@
 """The web dashboard follows server discovery on every status poll."""
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -101,9 +102,20 @@ def test_remote_server_does_not_inherit_local_osmo_forward(
         app = web_dashboard.create_web_dashboard_app([], discover=lambda: [server])
     else:
         app = web_dashboard.create_web_dashboard_app([server])
-    response = app.test_client().get("/api/cluster_status")
+    client = app.test_client()
+    response = client.get("/api/cluster_status")
     assert response.status_code == 200
     row = response.json["servers"][0]
+    with (
+        patch.object(web_dashboard, "cancel_osmo_workflow") as cancel,
+        patch.object(web_dashboard, "DexScaleClient") as cls,
+    ):
+        cls.return_value.pool_stop.return_value = {"message": "Worker pool stop requested"}
+        response = client.post("/api/server/kill", json={"server": server})
+    cancel.assert_not_called()
+    assert response.status_code == 200
+    cls.assert_called_once_with(server, timeout=30)
+    cls.return_value.pool_stop.assert_called_once_with()
     assert row["server"] == server
     assert row["osmo_url"] is None
     assert row["workflow_name"] is None
@@ -206,3 +218,16 @@ def test_history_follows_discovery(monkeypatch):
     body = app.test_client().get("/api/history?fresh=1").get_json()
     assert [r["run_name"] for r in body["runs"]] == ["run_a"]
     assert body["runs"][0]["servers"][0]["server"] == "localhost:8034"
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1", "LOCALHOST", "[::1]"])
+def test_local_forward_aliases_keep_their_osmo_workflow(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    monkeypatch.setenv("DEX_OSMO_URL_BASE", "https://osmo.example.com/workflows")
+    monkeypatch.setattr(web_dashboard, "DexScaleClient", _UnreachableClient)
+    monkeypatch.setattr(web_dashboard, "_load_osmo_port_to_workflow", lambda: {8000: ("example-workflow", None)})
+    app = web_dashboard.create_web_dashboard_app([f"{host}:8000"])
+    client = app.test_client()
+    assert client.get("/api/cluster_status").json["servers"][0]["workflow_name"] == "example-workflow"
+    with patch.object(web_dashboard, "cancel_osmo_workflow", return_value="ok") as cancel:
+        assert client.post("/api/server/kill", json={"server": f"{host}:8000"}).status_code == 200
+    cancel.assert_called_once_with("example-workflow")

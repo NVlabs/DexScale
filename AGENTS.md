@@ -718,11 +718,12 @@ agents are supported. An in-flight evaluation
 blocks the next scheduled one until its record lands or `inflight_timeout_s` passes.
 `recorder` is a pool worker role: `dex_scale serve --recorder GPU:IDX[:viz]` spawns that
 slot with its visualizer (default `rerun`, ports reported in discovery) and
-`--worker_role recorder`; collector discovery skips it. The recorder installs
-`utils/rerun_lifecycle.install_persistent_rerun_servers()` because rerun 0.36 cannot stop
-its web-viewer server and a torn-down simulation would otherwise wedge the next
-visualizer on "port in use"; rerun's servers live as long as the worker and later
-visualizers attach as clients. A dormant clip recorder (`agents/dex_rl/recorder.py`, agent
+`--worker_role recorder`; collector discovery skips it. Isaac Lab owns a loopback-only
+Rerun CLI server and closes it with its visualizer. Stage reuse retains the visualizer;
+full simulation teardown stops its server. Dex-scale does not intercept SDK server startup
+or disconnect. `install_recorder_recording_id()` preserves one browser recording identity
+across plays. The recorder disables scalar live plots through
+`utils/rerun_lifecycle.disable_live_plots()`. A dormant clip recorder (`agents/dex_rl/recorder.py`, agent
 `dex_rl_recorder`) runs on it when `EvaluationConfig.recorder=True`, with
 `recorder_envs` envs: same env/policy wiring as a collector through
 `RolloutManager._script_args`, policy attached through the learner session with a

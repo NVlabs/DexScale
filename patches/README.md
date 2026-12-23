@@ -15,9 +15,9 @@ already applied patch and fails if it does not match. It does not reinstall Lab.
 ## Runtime patch provenance
 
 `isaaclab-stage-reuse.patch` adds the native lifecycle used by dex-scale's
-persistent simulation workers. It targets Isaac Lab `v3.0.0`, commit
-`e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4`, without prerequisite reverts. It ports
-the earlier `1e520e9` patch, keeping its public surface. The adjacent JSON records
+persistent simulation workers. It targets the Isaac Lab v3.1.0 release
+recorded in `isaaclab-stage-reuse.json`, without prerequisite reverts. It ports
+the earlier lifecycle to instance-owned backend managers, keeping its public surface. The adjacent JSON records
 the base, patch hash and resulting source hashes. Patches for earlier bases are
 incompatible with this source.
 
@@ -54,9 +54,9 @@ Use the [release installation commands](../README.md#installation) for a
 standalone environment. An environment running Dex recipes also needs Dex's
 patch set, as described in [Workspace patch order](#workspace-patch-order).
 The dependency configuration must select this patch's base: Isaac Sim
-`6.2.0.0`, Isaac Lab `v3.0.0` (`e3f7d9f`), and the optional OVRTX runtime. No recorder
-revert is required. Run Lab's installer to resolve its pinned dependencies,
-including Newton 1.6.1 and the CUDA 13 PyTorch stack.
+`6.3.0.0`, the manifest's Isaac Lab 3.1 revision, and the optional OVRTX runtime.
+No recorder revert is required. Install Lab's locked dependencies first,
+including Newton 1.9.0 and the CUDA 13 PyTorch stack.
 
 To prepare a **separate clean checkout** that has not had Dex's patches or the
 stage-reuse patch applied:
@@ -67,14 +67,16 @@ set -e
 : "${VIRTUAL_ENV:?Activate the worker Python environment first}"
 git -C "$VIRTUAL_ENV/isaaclab" diff --quiet
 git -C "$VIRTUAL_ENV/isaaclab" diff --cached --quiet
-git -C "$VIRTUAL_ENV/isaaclab" fetch origin e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4
-git -C "$VIRTUAL_ENV/isaaclab" switch --detach e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4
+lab_base=$(python -c 'import json; print(json.load(open("patches/isaaclab-stage-reuse.json"))["base_commit"])')
+git -C "$VIRTUAL_ENV/isaaclab" fetch origin "$lab_base"
+git -C "$VIRTUAL_ENV/isaaclab" switch --detach "$lab_base"
 )
 ```
 
 The shared DexScale installer only applies the native patch; it does not switch
-source revisions. Patch applicability alone does not validate simulator behavior or
-training.
+source revisions. A checkout carrying the older stage-reuse patch needs a fresh
+environment or restoration of the patch owner's known changes before moving the pin.
+Patch applicability alone does not validate simulator behavior or training.
 
 ## Workspace patch order
 
@@ -83,12 +85,12 @@ and apply this patch with `--patch-only`, following the
 [release README](../README.md#installation). No Dex checkout is required.
 
 For Dex recipes, install Dex and apply its `scripts/apply_isaac_patches.sh` to the
-same environment before this native patch. Isaac Lab `v3.0.0` carries the
+same environment before this native patch. Since `v3.0.0`, Isaac Lab carries the
 PhysX on-demand Fabric capture fix
 ([#8339](https://github.com/isaac-sim/IsaacLab/pull/8339)) that Dex patched into
-earlier bases, so Dex's set patches no Isaac Lab file before this one.
-Adding Dex to an already patched DexScale environment is
-also supported by the two patch scripts; no patch reversal is needed.
+earlier bases. Dex now patches Newton's public texture-update API; this patch's
+renderer delegates to it lazily. Standalone DexScale without texture randomization
+does not call that API and can use stock Newton.
 The stage-reuse helper uses `git apply --reverse --check` to skip an applied patch,
 or `git apply --check` followed by `git apply`. It checks the source contents
 rather than the Git HEAD; the manifest records the supported base revision.
@@ -109,8 +111,8 @@ environment.
 set -e
 : "${VIRTUAL_ENV:?Activate the worker Python environment first}"
 
-# Check source applicability, apply the patch and install Lab.
-bash scripts/utils/install_isaaclab_patch.sh "$VIRTUAL_ENV/isaaclab"
+# Check source applicability and patch the existing editable Lab installation.
+bash scripts/utils/install_isaaclab_patch.sh --patch-only "$VIRTUAL_ENV/isaaclab"
 python -m pip install -e .
 )
 ```
@@ -130,15 +132,15 @@ helper can be invoked before installing dex-scale; select `ISAACLAB_ROOT` when
 set, otherwise `$VIRTUAL_ENV/isaaclab`:
 
 ```bash
-bash scripts/utils/install_isaaclab_patch.sh \
+bash scripts/utils/install_isaaclab_patch.sh --patch-only \
     "${ISAACLAB_ROOT:-${VIRTUAL_ENV:?VIRTUAL_ENV must point to the worker environment}/isaaclab}"
 python -m pip install -e .
 ```
 
 The helper skips reapplying an already applied patch and otherwise checks and
-applies it. By default it runs `isaaclab.sh --install`, so a previous interrupted
-installation can be retried. `--patch-only` skips installation for images whose
-editable Lab install already serves the source tree. Every node needs compatible sources, including images
+applies it. Lab 3.1 removed `isaaclab.sh`; the helper requires `--patch-only` and
+does not install dependencies. Complete the release README's installation first
+to establish the editable Lab installation. Every node needs compatible sources, including images
 that previously shipped only pip-installed Lab packages. Persistent workers need
 the patch for both `fresh` and `reuse` requests because completion calls native
 detach in either case.
@@ -155,12 +157,12 @@ released between scripts.
 
 Full teardown also releases the PhysX scene-data backend's native views and cached
 transform/point arrays. STOP keeps its provider binding for PLAY to rebind, while
-stage reuse preserves the live native state. Newton keeps shared backend resources
-on its canonical manager so clearing a solver subclass releases them immediately.
+stage reuse preserves the live native state. Newton keeps model, solver and physics
+graphs on its simulation-owned backend while replacing environment wrappers.
 Focused CPU and simulator results are recorded in the lifecycle guide; memory
 stationarity requires the separate repeated-workload measurements.
 
-Native stage creation publishes through a scoped USD stage-cache context. Full
+Native stage creation inserts the current stage into the USD stage cache. Full
 teardown releases Kit, cache and thread-local ownership; an external caller that
 still holds its stage must release that reference before the stage can collect.
 Newton reuse also keeps validated joint/body name tuples on the simulation
@@ -169,12 +171,12 @@ ordering. This cache owns no asset views or tensors and clears on full teardown,
 hard physics reset, STOP or a failed reuse.
 
 Newton reset-time texture updates preserve descriptor and shape-index allocations
-when their sizes match. A descriptor-table resize discards only sensor capture;
-physics capture remains intact. The renderer owns only the currently uploaded
-texture resources until replacement or full teardown, so disposable visual nodes
-and image buffers can collect between environments. Stage reuse needs the native
-patch; ordinary Dextrah texture randomization also supports unpatched Isaac Lab
-through the compatibility path described below. Restart workers after source updates.
+when their sizes match. A descriptor-table resize or texture-specialization change
+discards only camera query capture; physics capture remains intact. Newton's render
+context owns the uploaded texture resources, including original skinned texture slots,
+so disposable visual nodes and image buffers can collect between environments.
+Dextrah texture randomization requires both its Newton package patch and this
+renderer bridge. Restart workers after source updates.
 
 Persistent rollout builders enable `SimulationCfg.enable_stage_reuse` before the
 first environment starts. This captures supported physical properties of owners
@@ -205,26 +207,23 @@ in dex-scale rather than being installed into Isaac Lab by the runtime patch.
 ## Constructor optimizations
 
 The companion changes live in their owning repositories, fabrics-sim and Dextrah.
-Fabrics-sim `release/1.0.0` contains them; Dextrah uses its new optional APIs. These companion
+Fabrics-sim `release/1.1.0` contains them; Dextrah uses its new optional APIs. These companion
 optimizations support ordinary construction without the native stage-reuse patch.
 Select repository revisions containing these changes using the release installation guide or the
 OSMO workflow's repository parameters.
 
 Dextrah's lifecycle integration places environment roots before prototypes are
 constructed in both graph and program environments, preserves idempotent close
-after native detach, and routes Newton texture updates through the optional
+after native detach, and routes Newton texture updates through the public
 renderer method.
 
-The Dextrah and Fabrics changes support ordinary construction on unpatched Isaac
-Lab at their validated source revisions. Only opting into stage reuse requires the native patch.
-Fabrics adds no Isaac Lab dependency. Dextrah selects its texture updater once at
-environment initialization: the renderer API when available, otherwise its existing
-direct-array update path. Commits call the cached updater without checking capabilities.
-Graph invalidation and renderer-owned texture lifetime stay entirely in the native
-patch: unpatched Isaac Lab retains its existing captured-rendering reset limitation.
-There is no Dextrah backport of the Newton manager's internal graph handling.
-The optional API boundary has CPU regression tests; the recorded simulator
-benchmarks used patched Isaac Lab, not a separate unpatched simulator run.
+Fabrics adds no Isaac Lab dependency. Dextrah's Newton texture randomization uses
+the required public renderer snapshot/update API; the removed private-array path
+is not supported on Newton 1.9. The Newton owner manages texture resources and reports
+when query graphs need rebuilding; the Lab renderer invalidates only those graphs.
+The API boundary has CPU regression tests. Historical simulator benchmarks validate
+their recorded revisions only; this source port still needs native replay and rendering
+qualification on the assembled runtime.
 
 | Repository | Constructor optimizations |
 |---|---|

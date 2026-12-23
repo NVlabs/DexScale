@@ -36,7 +36,7 @@ config = ExperimentConfig(
     # falls through to dex-rl's bundled ``configs/`` (which has no
     # Dextrah entry) → gym.spec raises NameNotFound at env build time.
     # deps=[
-    #     Dep(path="dex",   branch="release/1.0.0")
+    #     Dep(path="dex",   branch="release/1.1.0")
     # ],
     rollout_setup_scripts=[
         "scripts/workflows/register_dex_tasks.py",

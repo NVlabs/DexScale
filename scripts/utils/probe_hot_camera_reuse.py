@@ -87,7 +87,7 @@ def make_cfg():
 
         renderer_cfg = NewtonWarpRendererCfg()
     else:
-        from isaaclab_physx.renderers import IsaacRtxRendererCfg
+        from isaaclab_isaacsim.renderers import IsaacRtxRendererCfg
 
         renderer_cfg = IsaacRtxRendererCfg()
     cfg = parse_env_cfg(

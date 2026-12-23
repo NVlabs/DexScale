@@ -159,7 +159,7 @@ class DepDataset(BaseModel):
 
     you write:
 
-        Dep(path="my-project", branch="release/1.0.0",
+        Dep(path="my-project", branch="release/1.1.0",
             osmo_datasets=[
                 DepDataset(
                     name="my-dataset",

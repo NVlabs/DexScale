@@ -6,7 +6,7 @@ import pytest
 def test_import_package():
     """Test that the package can be imported."""
     import dex_scale
-    assert dex_scale.__version__ == "1.0.0"
+    assert dex_scale.__version__ == "1.1.0"
 
 
 def test_import_single_task_orchestrator():

@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -40,8 +40,35 @@ def viewer_listening(host: str, web_port: int | None, *, timeout: float = 0.3) -
         return False
 
 
+def viewer_serving(viewer_url: str, *, timeout: float) -> bool:
+    """Whether the viewer answers HTTP at ``viewer_url`` within ``timeout`` seconds.
+
+    An SSH port forward accepts TCP connections while nothing listens at its remote end,
+    so only an HTTP response shows that Rerun is serving there. Its status line takes the
+    forward's full round trip, so ``timeout`` must allow for a remote link.
+    """
+    try:
+        # Headers suffice: the status line shows Rerun answering, its page is not needed.
+        with requests.get(viewer_url, timeout=timeout, stream=True) as response:
+            return response.ok
+    except requests.RequestException:
+        return False
+
+
+def check_viewer_url(viewer_url: str) -> str:
+    """Return ``viewer_url`` if it is an absolute http(s) URL; raise ``ValueError`` otherwise."""
+    endpoint = urlsplit(viewer_url)
+    if endpoint.scheme not in ("http", "https") or not endpoint.hostname:
+        raise ValueError(f"viewer URL must be an absolute http or https URL, got {viewer_url!r}")
+    try:
+        _ = endpoint.port  # urlsplit checks the port only when it is read
+    except ValueError as error:
+        raise ValueError(f"viewer URL has an invalid port, got {viewer_url!r}: {error}") from None
+    return viewer_url
+
+
 def rerun_viewer_url(host: str, web_port: int, grpc_port: int) -> str:
-    """Rerun web viewer URL preconnected to the worker's gRPC stream."""
+    """Rerun viewer URL; remote workers require forwarding both loopback ports."""
     source = quote(f"rerun+http://{host}:{grpc_port}/proxy", safe="")
     return f"http://{host}:{web_port}/?url={source}"
 
@@ -283,6 +310,7 @@ def direct_recorder(worker: str, *, viewer_url: str | None = None, timeout: floa
         )
     web, grpc = info.get("rerun_web_port"), info.get("rerun_grpc_port")
     device = info.get("device") or "cuda:0"
+    viewer_ready = viewer_serving(viewer_url, timeout=timeout) if viewer_url else viewer_listening(host, web)
     return {
         "worker_url": worker,
         "gpu": int(str(device).rsplit(":", 1)[-1]) if ":" in str(device) else 0,
@@ -297,7 +325,7 @@ def direct_recorder(worker: str, *, viewer_url: str | None = None, timeout: floa
         "rerun_web_port": web,
         "rerun_grpc_port": grpc,
         "viewer_url": viewer_url or (rerun_viewer_url(host, web, grpc) if web and grpc else None),
-        "viewer_ready": viewer_listening(host, web),
+        "viewer_ready": viewer_ready,
         "last_failure": status.get("last_failure"),
         "device": device,
     }

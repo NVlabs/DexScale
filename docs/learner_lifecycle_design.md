@@ -159,15 +159,15 @@ script and environment alive instead.
 
 ### Environment support and limitations
 
-The native implementation targets Isaac Lab `v3.0.0`
-`e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4` without prerequisite reverts.
+The native implementation targets the Isaac Lab commit recorded in
+`patches/isaaclab-stage-reuse.json`, without prerequisite reverts.
 Use the portable patch and current
 [installation order and verifier requirements](../patches/README.md#workspace-patch-order).
 An unpatched
 installation lacks the required `reuse_stage()` and `detach()` APIs.
 Dextrah's lifecycle changes build on its native host-array clone planner and add root preparation
 for both environment drivers and safe close after detach; constructor optimizations
-alone do not provide those hooks. On `v3.0.0`, Dextrah also needs its Isaac Lab v3
+alone do not provide those hooks. Dextrah also needs its Isaac Lab v3
 port, which
 builds its clone plans with the v3 `ClonePlan` API. Obtain these changes from the Dextrah repository.
 

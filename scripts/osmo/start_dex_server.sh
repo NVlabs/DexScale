@@ -97,7 +97,7 @@ checkout_repo https://github.com/NVlabs/Dex.git dex \
 dextrah_import_root="$DEX_SCALE_DEPS_ROOT/dex/src"
 if [[ ! -f "$dextrah_import_root/dextrah/__init__.py" ]]; then
     echo "dex at $DEX_BRANCH has no $dextrah_import_root/dextrah/__init__.py;" \
-        "rebase the branch onto release/1.0.0, where the package is under src/" >&2
+        "rebase the branch onto release/1.1.0, where the package is under src/" >&2
     exit 1
 fi
 

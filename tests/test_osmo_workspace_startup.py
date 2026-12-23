@@ -40,8 +40,8 @@ def _start_workspace(
 
     workspace = tmp_path / "workspace"
     (tmp_path / "isaaclab").mkdir()
-    # Fail if server startup reinstalls Lab instead of only patching it.
-    (tmp_path / "isaaclab/isaaclab.sh").write_text("exit 19\n")
+    (tmp_path / "isaaclab/pyproject.toml").write_text('[project]\nname = "isaaclab"\n')
+    (tmp_path / "isaaclab/uv.lock").write_text("version = 1\n")
     patch_script = workspace / "dex_scale/scripts/utils/install_isaaclab_patch.sh"
     patch_script.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "scripts/utils/install_isaaclab_patch.sh", patch_script)
@@ -122,8 +122,8 @@ def test_startup_populates_empty_workspace_before_serving(tmp_path: Path, filena
         if call["command"] == "git" and "checkout" in call["args"]
     }
     assert checkouts == {
-        "fabrics-sim": "release/1.0.0",
-        "dex": "release/1.0.0",
+        "fabrics-sim": "release/1.1.0",
+        "dex": "release/1.1.0",
         "dex-rl": "test/custom-rl",
         "dex_scale": "test/custom-scale",
     }
@@ -216,7 +216,7 @@ def test_startup_refuses_a_unified_checkout_without_the_src_package(tmp_path: Pa
     unified = tmp_path / "workspace/dex"
     assert result.stderr.splitlines()[-1] == (
         f"dex at test/unified has no {unified / 'src/dextrah/__init__.py'}; rebase the branch "
-        "onto release/1.0.0, where the package is under src/"
+        "onto release/1.1.0, where the package is under src/"
     )
     assert not any(call["command"] == "dex_scale" for call in calls)
 

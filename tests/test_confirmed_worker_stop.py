@@ -106,7 +106,7 @@ def test_failed_process_termination_preserves_worker_for_retry():
     from dex_scale.server.worker_pool_manager import WorkerPoolManager
 
     pool = WorkerPoolManager.__new__(WorkerPoolManager)
-    worker = SimpleNamespace(pid=123, gpu_id=0, process=Mock())
+    worker = SimpleNamespace(pid=123, gpu_id=0, process=Mock(), process_group=None)
     worker.process.terminate.side_effect = OSError('cannot signal')
     pool.running = True
     pool._monitor_stop = threading.Event()

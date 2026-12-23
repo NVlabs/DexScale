@@ -13,7 +13,7 @@ dex's patches and dex-scale's stage-reuse patch at startup. The base is unpatche
 
 ## Choose the base image
 
-Use the public Isaac Lab 3.0.0 image named in the
+Use the Isaac Lab 3.1.0 image pinned by digest in the
 [Container instructions](../README.md#container). Run that section's
 `BASE_IMAGE` assignment and pull command on the build host.
 

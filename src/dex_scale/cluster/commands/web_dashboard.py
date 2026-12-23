@@ -1521,7 +1521,7 @@ function renderRecorder(d){
     const cur=live.querySelector('iframe');
     if(!cur||cur.getAttribute('src')!==r.viewer_url)live.innerHTML='<iframe src="'+r.viewer_url+'" allow="fullscreen"></iframe>';
   }else if(r.viewer_url){
-    if(!live.querySelector('.pl-waiting'))live.innerHTML='<div class="job-section-placeholder pl-waiting">Viewer starts with the first play.<br>Rerun serves from inside the recorder worker once a simulation is up; press ▶ Play and this frame fills in a few seconds.</div>';
+    if(!live.querySelector('.pl-waiting'))live.innerHTML='<div class="job-section-placeholder pl-waiting">Viewer is not reachable yet.<br>Press ▶ Play to start it. For a remote worker, forward both Rerun ports (web and gRPC) and pass the forwarded URL with <code>--viewer</code>.</div>';
   }else live.innerHTML='<div class="job-section-placeholder">Recorder has no rerun visualizer; start it with <code>--recorder GPU:IDX:rerun</code>.</div>';
 }
 function loadRecorder(){

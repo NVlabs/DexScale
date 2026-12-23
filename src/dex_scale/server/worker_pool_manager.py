@@ -8,6 +8,7 @@ Manages GPU worker pools including:
 """
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -35,6 +36,27 @@ class ManagedWorker:
     is_healthy: bool = False
     last_port_check: float = 0.0
     port_check_done: bool = False
+    #: Process group the worker leads; it also holds the worker's own children, such as
+    #: Isaac Lab's out-of-process Rerun server, which outlive a killed or crashed worker.
+    #: Cleared once the group is killed: after the reaped worker's last member exits, the
+    #: system may hand the id to an unrelated group.
+    process_group: int | None = None
+
+
+def _kill_process_group(worker: ManagedWorker) -> None:
+    """SIGKILL whatever is left in an exited worker's process group, so its ports are freed.
+
+    Call it when the worker's exit is first seen (the poll or wait that reaps it), never later:
+    a member still alive keeps the group id reserved, so killing at once cannot reach another
+    group, and clearing the id makes a second call a no-op.
+    """
+    if worker.process_group is None:
+        return
+    try:
+        os.killpg(worker.process_group, signal.SIGKILL)
+    except ProcessLookupError:  # no member outlived the worker
+        pass
+    worker.process_group = None
 
 
 @dataclass
@@ -401,7 +423,9 @@ class WorkerPoolManager:
                 pid=process.pid,
                 process=process,
                 start_time=time.time(),
-                restart_count=restart_count
+                restart_count=restart_count,
+                # spawn_process starts each worker in a new session, so its pid names its group.
+                process_group=process.pid,
             )
 
             print(f"[WorkerPool] ✓ Worker spawned: GPU {gpu_id}, PID {process.pid} (restarts: {restart_count})")
@@ -496,6 +520,7 @@ class WorkerPoolManager:
                 print(f"[WorkerPool] Worker died: GPU {pool.gpu_id}, PID {worker.pid}, "
                       f"index {worker.worker_index}, exit code {exit_code} "
                       f"(total restarts: {self.restart_counts[worker_slot]})")
+                _kill_process_group(worker)
 
         pool.workers = alive_workers
 
@@ -548,6 +573,7 @@ class WorkerPoolManager:
                     # aborts the whole pool restart with one dead, unrespawned worker per call (8046, 2026-10-16).
                     worker.process.wait(timeout=60.0)
                     print(f"[WorkerPool] ✓ Worker {worker.pid} killed")
+                _kill_process_group(worker)
             except Exception as e:
                 raise RuntimeError(f"Worker {worker.pid} termination was not confirmed") from e
 
@@ -562,7 +588,12 @@ class WorkerPoolManager:
             True if worker is healthy, False otherwise
         """
         # Check if process is still running
-        if not worker.process or worker.process.poll() is not None:
+        if not worker.process:
+            return False
+        if worker.process.poll() is not None:
+            # The monitor sees every pool's exits, auto-respawn or not: free the dead
+            # worker's ports now rather than when the pool next stops.
+            _kill_process_group(worker)
             return False
 
         # Check if worker has a port registered (query registry if not cached)

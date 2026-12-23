@@ -27,7 +27,7 @@ config = ExperimentConfig(
     learner="dex_rl", rollout="dex_rl",
     seed=-1,                                # random per-rollout
 
-    deps=[Dep(path="dex", branch="release/1.0.0")],
+    deps=[Dep(path="dex", branch="release/1.1.0")],
     rollout_setup_scripts=["scripts/workflows/register_dex_tasks.py"],
 
     # 4 rollout workers + a single learner on cuda:3 (collocated with rollout 3).

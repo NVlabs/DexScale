@@ -81,7 +81,7 @@ def read_properties(robot):
         from isaaclab.actuators.newton import read_group_parameter
 
         for name in ("kp", "kd"):
-            values[f"native_{name}"] = read_group_parameter(robot.actuators, "body", "controller", name).cpu().clone()
+            values[f"native_{name}"] = read_group_parameter(robot.actuators, "body", "drive", name).cpu().clone()
     if args.physics == "isaacsim_physx":
         import warp as wp
 
@@ -94,16 +94,14 @@ def persistent_identity(sim):
     result = sim_identity(sim, include_graph_buffers=False)
     result.update(context=id(sim), stage=id(sim.stage), clone_plan=id(sim.get_clone_plan()))
     if args.physics == "newton_mjwarp":
-        from isaaclab_newton.physics import NewtonManager
-
-        model = NewtonManager.get_model()
+        model = sim.backend_manager.backend.model
         result["property_addresses"] = {
             name: getattr(model, name).ptr
             for name in ("body_mass", "body_inertia", "joint_target_ke", "joint_target_kd")
         }
         if args.native_actuators:
             result["native_gain_addresses"] = [
-                (actuator.drive.kp.ptr, actuator.drive.kd.ptr) for actuator in model.actuators
+                (actuator.control.kp.ptr, actuator.control.kd.ptr) for actuator in model.actuators
             ]
     return result
 

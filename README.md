@@ -18,8 +18,10 @@ and LLM agents can create tasks, evaluate policies and steer experiments as they
 run. It brings persistent simulation workers, shared GPU replay and independently
 managed learners to robot learning on Isaac Lab.
 
+DexScale was developed by the [Dex team](https://research.nvidia.com/labs/dex-robotics/) at NVIDIA.
+
 **[Get started](docs/getting-started/installation.md)** ·
-[Documentation](docs/scale-index.md) ·
+[Documentation](https://nvlabs.github.io/DexScale/) ·
 [Tutorials](docs/tutorials/README.md) ·
 [Overview video](docs/assets/media/film.mp4)
 
@@ -54,7 +56,7 @@ can coexist. Each linked guide states its supported settings and state boundarie
 | Layer | Responsibility | Start here |
 | --- | --- | --- |
 | **Isaac Sim / Isaac Lab** | Simulation, robot assets, sensors and task environments | Your compatible simulator workspace |
-| **DexRL** | Algorithms, policies, replay rules, local training and evaluation | [The DexRL checkout and its manual](https://github.com/NVlabs/DexRL/tree/release/1.0.0) |
+| **DexRL** | Algorithms, policies, replay rules, local training and evaluation | [The DexRL checkout and its manual](https://github.com/NVlabs/DexRL/tree/release/1.1.0) |
 | **DexScale** | Distributed collection, shared GPU storage and experiment lifecycles | [This repository's manual](docs/scale-index.md) |
 
 Develop an Isaac Lab task and train it locally with DexRL, then use DexScale to
@@ -76,8 +78,8 @@ patch. Choose a local Python environment or the public Isaac Lab container for
 the first step; the remaining steps are shared. Dex and fabrics-sim are optional,
 needed only for Dex recipes and experiments that use `asset_trees`.
 
-Release 1.0.0 uses Linux x86_64, NVIDIA driver **580.65.06 or newer**, Python
-3.12, Isaac Sim 6.2.0.0 and Isaac Lab v3.0.0. Install `git`, `git-lfs` and `uv`
+Release 1.1.0 uses Linux x86_64, NVIDIA driver **580.65.06 or newer**, Python
+3.12, Isaac Sim 6.3.0.0 and Isaac Lab v3.1.0. Install `git`, `git-lfs` and `uv`
 first. The container route also needs Docker and the NVIDIA Container Toolkit.
 
 ### Install Isaac Sim and Isaac Lab
@@ -87,31 +89,36 @@ environment active and `ISAACLAB_ROOT` pointing to its source.
 
 #### Local environment
 
-Create a Python environment and install Isaac Sim and Isaac Lab:
+Create a Python environment and install Isaac Lab's locked simulator stack.
+The commands use the `v3.1.0` release tag, whose commit is recorded as
+`base_commit` in this checkout's stage-reuse patch manifest.
 
 ```bash
 mkdir -p ~/dex-scale-release
 cd ~/dex-scale-release
 uv venv --python 3.12 --seed env_isaaclab
 source env_isaaclab/bin/activate
-uv pip install "isaacsim[all,extscache]==6.2.0.0" \
-    --extra-index-url https://pypi.nvidia.com \
-    --index-strategy unsafe-best-match --prerelease=allow
-uv pip install -U torch==2.11.0 torchvision==0.26.0 \
-    --index-url https://download.pytorch.org/whl/cu130
 git lfs install
 git clone https://github.com/isaac-sim/IsaacLab.git IsaacLab
-git -C IsaacLab checkout --detach v3.0.0
+git -C IsaacLab checkout --detach v3.1.0
 export ISAACLAB_ROOT="$PWD/IsaacLab"
-(cd "$ISAACLAB_ROOT" && ./isaaclab.sh -i 'mimic,teleop,visualizer' && ./isaaclab.sh -i 'ov[ovrtx]')
+(
+    cd "$ISAACLAB_ROOT"
+    UV_PROJECT_ENVIRONMENT="$VIRTUAL_ENV" uv sync --frozen --inexact --no-dev \
+        --extra isaacsim --extra sb3 --extra skrl --extra rl-games --extra rsl-rl \
+        --extra ovrtx --extra fovi --extra video
+)
+python -c 'from isaaclab.cli.prebundles import repoint_prebundle_packages; repoint_prebundle_packages()'
 ```
 
 #### Container
 
-Use NVIDIA's public [Isaac Lab 3.0.0 image](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/isaac-lab/tags):
+Use the public
+[Isaac Lab 3.1.0 image](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/isaac-lab/tags),
+pinned by digest:
 
 ```bash
-BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.0.0@sha256:f70acc9ed3bc3fc67099a0c5715379c432cc9965623cabbaf54f74599997e245
+BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.1.0@sha256:ebb5720b0da15bd47cc579541c08b05ec37fd7c82a19a91bb5e5ad4114dce478
 docker pull "$BASE_IMAGE"
 docker run --rm -it --gpus all --entrypoint bash "$BASE_IMAGE"
 ```
@@ -131,9 +138,11 @@ container are removed when it exits.
 ### Install DexRL and DexScale
 
 On either route, run the remaining commands with the activated environment's
-`python`. Do not use `uv run` or `uv sync` inside the Lab checkout: they can
-restore its locked versions over packages installed below. Keep the Lab source;
-the native patch modifies its editable packages.
+`python`. The frozen, inexact sync above installs the simulator stack before the
+application packages. After installing the applications below, do not run `uv run`
+or another `uv sync` inside the Lab checkout: they can restore its locked versions
+over those packages. Keep the Lab source; the native patch modifies its editable
+packages.
 
 Before launching Isaac Sim, review and accept NVIDIA's Isaac Sim EULA. For
 unattended startup after accepting its terms, set `export OMNI_KIT_ACCEPT_EULA=YES`
@@ -143,8 +152,8 @@ From `~/dex-scale-release`, with the environment above still active, clone the
 release sources, install both packages and apply the stage-reuse patch:
 
 ```bash
-git clone --branch release/1.0.0 https://github.com/NVlabs/DexRL.git dex-rl
-git clone --branch release/1.0.0 https://github.com/NVlabs/DexScale.git dex-scale
+git clone --branch release/1.1.0 https://github.com/NVlabs/DexRL.git dex-rl
+git clone --branch release/1.1.0 https://github.com/NVlabs/DexScale.git dex-scale
 cd dex-scale
 uv pip install -e ../dex-rl -e ".[dev]" "setuptools>=64,<80" "wandb>=0.29,<0.30"
 bash scripts/utils/install_isaaclab_patch.sh --patch-only "$ISAACLAB_ROOT"
@@ -169,8 +178,8 @@ Dex and fabrics-sim. In the same environment, from the dex-scale checkout,
 clone and install the release sources:
 
 ```bash
-git clone --branch release/1.0.0 https://github.com/NVlabs/Fabrics.git ../fabrics-sim
-git clone --branch release/1.0.0 https://github.com/NVlabs/Dex.git ../dex
+git clone --branch release/1.1.0 https://github.com/NVlabs/Fabrics.git ../fabrics-sim
+git clone --branch release/1.1.0 https://github.com/NVlabs/Dex.git ../dex
 uv pip install -e ../fabrics-sim -e ../dex-rl -e "../dex[dev]" \
     "setuptools>=64,<80" "wandb>=0.29,<0.30"
 bash ../dex/scripts/apply_isaac_patches.sh
@@ -178,7 +187,7 @@ bash scripts/utils/install_isaaclab_patch.sh --patch-only "$ISAACLAB_ROOT"
 ```
 
 Dex's patches coexist with stage reuse; apply them in the order above on a fresh
-installation. See the [Dex release README](https://github.com/NVlabs/Dex/tree/release/1.0.0#installation)
+installation. See the [Dex release README](https://github.com/NVlabs/Dex/tree/release/1.1.0#installation)
 for task assets and recipe choices. The full DexScale CPU test suite needs this
 add-on too, even when your own task uses only Isaac Lab.
 
@@ -249,19 +258,20 @@ client; a separate client machine can use the
 [remote client setup](docs/getting-started/installation.md#control-a-remote-server), which needs
 no local simulator.
 
-**1. Build the runtime image.** Cluster nodes run NVIDIA's public Isaac Lab 3.0.0 image with an
-RDMA layer added on top. On a machine with Docker, from the dex-scale checkout, replace the
+**1. Build the runtime image.** Cluster nodes need the compatible Isaac Lab 3.1.0 image with an
+RDMA layer added on top. Use the base image from [Container](#container).
+On a machine with Docker, from the dex-scale checkout, replace the
 registry and tag below with your own and log in to that registry before running:
 
 ```bash
-BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.0.0@sha256:f70acc9ed3bc3fc67099a0c5715379c432cc9965623cabbaf54f74599997e245
+BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.1.0@sha256:ebb5720b0da15bd47cc579541c08b05ec37fd7c82a19a91bb5e5ad4114dce478
 RUNTIME_IMAGE=registry.example.com/team/dex-scale:stage-reuse-runtime
 docker pull "$BASE_IMAGE"
 ./docker/build_rdma_image.sh --base "$BASE_IMAGE" --tag "$RUNTIME_IMAGE" --push
 ```
 
 The image carries only the simulator and the RDMA libraries.
-Each server clones DexRL, DexScale, Dex and fabrics-sim at `release/1.0.0` and applies
+Each server clones DexRL, DexScale, Dex and fabrics-sim at `release/1.1.0` and applies
 the patches when it starts, so you do not rebuild the image for a source change. See the
 [image build guide](docker/README.md).
 If you built on a separate machine, set `RUNTIME_IMAGE` to the same tag in your client shell.

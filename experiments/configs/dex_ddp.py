@@ -29,7 +29,7 @@ config = ExperimentConfig(
     seed=-1,
     master_port=8910,
     lifecycle="persistent",
-    deps=[Dep(path="dex", branch="release/1.0.0")],
+    deps=[Dep(path="dex", branch="release/1.1.0")],
     rollout_setup_scripts=[
         "scripts/workflows/register_dex_tasks.py",
     ],

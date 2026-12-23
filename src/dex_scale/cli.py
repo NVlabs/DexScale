@@ -63,6 +63,15 @@ def _positive_seconds(value: str) -> float:
     return seconds
 
 
+def _viewer_url(value: str) -> str:
+    from dex_scale.server.recorder_control import check_viewer_url
+
+    try:
+        return check_viewer_url(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def _asset_trees_json(value: str) -> dict[str, str]:
     try:
         trees = json.loads(value)
@@ -107,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
              "(no DexScaleServer needed); without it the Policy Player is disabled. --servers becomes optional.",
     )
     p.add_argument(
-        "--viewer", type=str, default=None, metavar="URL",
+        "--viewer", type=_viewer_url, default=None, metavar="URL",
         help="Web only: rerun web viewer URL to embed for --recorder when the derived host/ports are not reachable.",
     )
     p.add_argument("--refresh", type=int, default=5, help="Terminal refresh period in seconds.")

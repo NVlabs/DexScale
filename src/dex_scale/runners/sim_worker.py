@@ -94,9 +94,9 @@ def main():
     gpu_pool = args_cli.device if args_cli.device else None
 
     if args_cli.worker_role == "recorder":
-        # The recorder hosts rerun for its whole life; see utils.rerun_lifecycle.
-        from dex_scale.utils.rerun_lifecycle import install_persistent_rerun_servers
-        install_persistent_rerun_servers()
+        from dex_scale.utils.rerun_lifecycle import install_recorder_recording_id
+
+        install_recorder_recording_id()
 
     app_launcher = AppLauncher(args_cli)
     if args_cli.worker_role == "recorder":

@@ -161,7 +161,7 @@ def rewrite_links(
     pages: dict[Path, str],
 ) -> str:
     """Rebase source links and MyST navigation while preserving executable examples."""
-    ref = os.environ.get("DOCS_SOURCE_REF", "release/1.0.0")
+    ref = os.environ.get("DOCS_SOURCE_REF", "release/1.1.0")
     canonical = {path: path for path in pages.values()}
     aliases = {path.relative_to(DOCS).as_posix(): target for path, target in pages.items() if path.is_relative_to(DOCS)}
     aliases.update({target.removeprefix("dex-scale/"): target for target in MOUNTS.values()})

@@ -158,6 +158,7 @@ read in sequence.
 | Record a policy stored in W&B | [Policy library](15_policy_library.md) |
 | Look up an everyday command | [Command and configuration cheat sheet](../reference/cheat-sheet.md) |
 
+(deploy-to-a-cluster)=
 ## Deploy to a cluster
 
 Follow these steps when the experiment is ready for remote infrastructure:

@@ -14,7 +14,7 @@ After updating the checkout on an **idle** server, reload DexScale itself with:
 ```bash
 dex_scale server lifecycle localhost:9000
 dex_scale server restart localhost:9000 --timeout 300
-dex_scale server restart localhost:9000 --branch release/1.0.0
+dex_scale server restart localhost:9000 --branch release/1.1.0
 ```
 
 `pool restart` only replaces workers; `server restart` also reloads the server's

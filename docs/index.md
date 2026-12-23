@@ -12,6 +12,7 @@
     <div class="dex-actions">
       <a class="dex-button dex-button-primary" href="overview/learning-path/">Start here <span aria-hidden="true">↗</span></a>
     </div>
+    <p class="dex-hero-links"><a href="https://research.nvidia.com/labs/dex-robotics/">Developed by the Dex team at NVIDIA ↗</a></p>
   </div>
   <figure class="dex-hero-media">
     <video controls playsinline preload="none" poster="_static/media/rizon-physx-v4.webp" aria-label="Rizon–Sharpa lift policy in PhysX simulation">

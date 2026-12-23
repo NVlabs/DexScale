@@ -562,8 +562,18 @@ every 5 s and embeds the rerun web viewer in an iframe while a visualizer is rep
 `dex_server/recorder_control.py` holds the pure logic (worker selection, argument build,
 submission, stop); `DexScaleClient.recorder_status/play/stop` wrap the routes.
 
-Remote access: the browser must reach the recorder's rerun web and gRPC ports; on OSMO
-that is two more forwards per node next to 9000 (not yet in the registry script).
+Rerun binds both its web and gRPC ports to the worker's loopback interface. A URL using
+the remote worker's hostname does not reach that listener. Forward both ports (defaults
+9090 and 9876) to the browser's host and pass the forwarded viewer URL with `--viewer`.
+For example, when those local ports are unchanged, the URL is
+`http://127.0.0.1:9090/?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A9876%2Fproxy`.
+Keep the forwards running while playing. The dashboard checks readiness at the explicit
+viewer URL, so that endpoint must also be reachable from the dashboard process.
+On OSMO these are two additional forwards next to the server's 9000 port; the registry
+script forwards only the configured server port and does not add the Rerun ports.
+The pinned Isaac Lab binds Viser (`--viz GPU:IDX:viser`) to loopback as well and refuses
+any other bind address. Viser has one port (default 8080); forward it to reach a remote
+worker's Viser viewer.
 
 ### Direct recorder mode (2026-10-02)
 
@@ -599,10 +609,13 @@ Runs whose dependency records name the earlier `dextrah` or `dextrah-unified`
 checkout are also refused. Start a recorder from the run's recorded workspace;
 the current release does not silently map those repository names to `dex`.
 
-The recorder's rerun servers are tuned for watching, not recording: the web viewer never opens a
-browser tab on the worker host (the dashboard embeds it), the gRPC server keeps a 256 MiB replay
-buffer instead of rerun's 1 GiB, and every play logs into one fixed recording so the viewer does not
-accumulate a recording per play (`utils/rerun_lifecycle.py`).
+Isaac Lab starts a loopback Rerun CLI process for its visualizer and disconnects the
+recording before closing that process. Stage reuse retains the visualizer; a fresh
+simulation starts a new server. The native `open_browser=False` default
+keeps browser tabs off the worker. Dex-scale disables scalar live plots, but does not
+override the CLI's replay-buffer limit. It preserves a fixed recording identity across
+plays so a reconnecting browser does not accumulate recordings. The former SDK-only
+256 MiB limit does not apply to the CLI server.
 
 The pool manager leaves a single-worker pool's CPU threads uncapped
 (`_resolve_thread_budget` returns None for one worker), so Kit's task scheduler takes every
@@ -610,6 +623,9 @@ core. Together with the rerun web viewer's renderer this can saturate a shared w
 there, pass `serve --cpu_threads_per_worker N`.
 
 ### Local verification (2026-10-02, GPU 1, Isaac-Cartpole-Direct, 30-update dex-rl checkpoint)
+
+This is historical evidence for the former in-process SDK servers. It does not qualify
+the loopback CLI server used by the current Isaac Lab pin.
 
 Pool: `dex_scale serve --gpus 1:1 --recorder 1:0 --http_port 9400`; plays submitted through
 `POST /recorder/play`, outcomes read from the worker log and `/status`.

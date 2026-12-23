@@ -80,7 +80,7 @@ stage-reuse compatibility.
 ### 1. Change in a single dep (the daily case)
 
 ```bash
-dex_scale sync --path /dex_ws/my-task-package --branch release/1.0.0 \
+dex_scale sync --path /dex_ws/my-task-package --branch release/1.1.0 \
     --servers localhost:8010
 ```
 

@@ -1,6 +1,7 @@
 """The host fills a declared ``task_id`` one-hot; undeclared schemas keep the env's native contract."""
 
 from types import SimpleNamespace
+from unittest import mock
 
 import gymnasium as gym
 import numpy as np
@@ -223,11 +224,15 @@ def test_task_identity_preserves_only_supported_cadence_capabilities(policy, sel
 
 def test_task_identity_preserves_evaluation_camera_capability():
     from dex_rl.utils.evaluation import EvaluationRunner
+    from dex_rl.utils.policy_runtime import PolicyRuntime, RuntimePolicy
 
     raw = _CadenceEnvironment()
     env = TaskIDGymEnvWrapper(TrainingEnv(raw, obs_groups=env_obs_groups(DECLARED)),
                              1, 3, device="cpu", obs_groups=DECLARED)
-    EvaluationRunner(SimpleNamespace(num_envs=2), env, num_envs=2, device="cpu", camera_observation_steps=1)
+    # Construction alone validates the camera capability; the policy never runs.
+    policy = mock.create_autospec(RuntimePolicy, instance=True)
+    runtime = PolicyRuntime(policy, device="cpu", num_envs=2, clip_observations=None, clip_actions=None)
+    EvaluationRunner(runtime, env, num_envs=2, device="cpu", camera_observation_steps=1)
     assert raw.camera_requests == [False]
 
 

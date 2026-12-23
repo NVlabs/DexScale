@@ -34,10 +34,8 @@ def patch_installation(tmp_path: Path) -> tuple[Path, Path]:
     (lab / "source").mkdir(parents=True)
     (lab / "source/first.py").write_text("first_original\n")
     (lab / "source/second.py").write_text("second_original\n")
-    (lab / "isaaclab.sh").write_text(
-        '#!/usr/bin/env bash\nprintf "%s|%s\\n" "$PWD" "$*" >> install.log\n'
-        "if [[ -f fail_install ]]; then exit 19; fi\n"
-    )
+    (lab / "pyproject.toml").write_text('[project]\nname = "isaaclab"\n')
+    (lab / "uv.lock").write_text("version = 1\n")
     return script, lab
 
 
@@ -68,27 +66,26 @@ def test_applies_from_arbitrary_cwd_without_git_and_can_repeat(patch_installatio
     script, lab = patch_installation
     assert not (lab / ".git").exists()
 
-    first = run_installer(script, lab)
+    first = run_installer(script, lab, "--patch-only")
     assert first.returncode == 0, first.stderr
     assert "Applied Isaac Lab runtime patch." in first.stdout
     assert (lab / "source/first.py").read_text() == "first_patched\n"
     assert (lab / "source/second.py").read_text() == "second_patched\n"
 
-    second = run_installer(script, lab)
+    second = run_installer(script, lab, "--patch-only")
     assert second.returncode == 0, second.stderr
     assert "already applied" in second.stdout
-    assert (lab / "install.log").read_text().splitlines() == [f"{lab}|--install"] * 2
+    assert not (lab / "install.log").exists()
 
 
 @pytest.mark.parametrize("first_content", ["incompatible\n", "first_patched\n"])
-@pytest.mark.parametrize("args", [(), ("--patch-only",)])
 def test_incompatible_or_partial_patch_does_not_modify_or_install(
-    patch_installation: tuple[Path, Path], first_content: str, args: tuple[str, ...]
+    patch_installation: tuple[Path, Path], first_content: str
 ) -> None:
     script, lab = patch_installation
     (lab / "source/first.py").write_text(first_content)
 
-    result = run_installer(script, lab, *args)
+    result = run_installer(script, lab, "--patch-only")
 
     assert result.returncode != 0
     assert "sources do not match" in result.stderr
@@ -97,28 +94,24 @@ def test_incompatible_or_partial_patch_does_not_modify_or_install(
     assert not (lab / "install.log").exists()
 
 
-def test_install_failure_propagates_and_retry_installs(patch_installation: tuple[Path, Path]) -> None:
+def test_implicit_dependency_install_is_refused_before_mutation(patch_installation: tuple[Path, Path]) -> None:
     script, lab = patch_installation
-    failure = lab / "fail_install"
-    failure.touch()
-
-    first = run_installer(script, lab)
-    assert first.returncode == 19
-    failure.unlink()
-
-    second = run_installer(script, lab)
-    assert second.returncode == 0, second.stderr
-    assert "already applied" in second.stdout
-    assert (lab / "install.log").read_text().splitlines() == [f"{lab}|--install"] * 2
+    result = run_installer(script, lab)
+    assert result.returncode == 2
+    assert "--patch-only" in result.stderr
+    assert "dependencies" in result.stderr
+    assert (lab / "source/first.py").read_text() == "first_original\n"
+    assert (lab / "source/second.py").read_text() == "second_original\n"
+    assert not (lab / "install.log").exists()
 
 
 def test_requires_source_root(patch_installation: tuple[Path, Path]) -> None:
     script, lab = patch_installation
-    (lab / "isaaclab.sh").unlink()
+    (lab / "uv.lock").unlink()
 
-    result = run_installer(script, lab)
+    result = run_installer(script, lab, "--patch-only")
 
     assert result.returncode != 0
-    assert "must contain isaaclab.sh" in result.stderr
+    assert "must contain pyproject.toml and uv.lock" in result.stderr
     assert (lab / "source/first.py").read_text() == "first_original\n"
     assert not (lab / "install.log").exists()

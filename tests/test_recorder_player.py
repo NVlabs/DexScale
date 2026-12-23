@@ -251,12 +251,94 @@ def test_direct_recorder_describes_the_worker_from_its_own_info():
     assert r["pid"] == 77 and r["device"] == "cuda:1" and r["gpu"] == 1 and r["status"] == "idle"
     assert r["viewer_ready"] is True
     assert r["viewer_url"] == "http://node7:9090/?url=rerun%2Bhttp%3A%2F%2Fnode7%3A9876%2Fproxy"
-    with patch.object(rc.requests, "get", side_effect=lambda url, **k: responses[url]):
+    with (
+        patch.object(rc.requests, "get", side_effect=lambda url, **k: responses[url]),
+        patch.object(rc, "viewer_serving", return_value=True),
+    ):
         assert rc.direct_recorder("node7:4000", viewer_url="http://fwd:1/")["viewer_url"] == "http://fwd:1/"
     collector = _direct_responses(role="collector")
     with patch.object(rc.requests, "get", side_effect=lambda url, **k: collector[url]):
         with pytest.raises(RuntimeError, match="not a recorder"):
             rc.direct_recorder("node7:4000")
+
+
+def _direct_recorder_with_viewer(url: str, *, timeout: float = 5.0) -> dict:
+    """``direct_recorder`` with faked worker endpoints and real HTTP to the viewer URL."""
+    responses = _direct_responses()
+    real_get = rc.requests.get
+
+    def get(endpoint: str, **kwargs):
+        return responses[endpoint] if endpoint in responses else real_get(endpoint, **kwargs)
+
+    with patch.object(rc.requests, "get", side_effect=get):
+        return rc.direct_recorder("node7:4000", viewer_url=url, timeout=timeout)
+
+
+def test_forwarded_viewer_readiness_uses_the_forwarded_endpoint() -> None:
+    import http.server
+    import threading
+
+    viewer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=viewer.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{viewer.server_port}/?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A9876%2Fproxy"
+        result = _direct_recorder_with_viewer(url)
+    finally:
+        viewer.shutdown()
+        viewer.server_close()
+    assert result["viewer_url"] == url
+    assert result["viewer_ready"] is True
+
+
+def test_forward_without_a_serving_viewer_is_not_ready() -> None:
+    import socket
+
+    # A port forward whose remote end has no Rerun yet: TCP connects, HTTP never answers.
+    with socket.socket() as forward:
+        forward.bind(("127.0.0.1", 0))
+        forward.listen()
+        url = f"http://127.0.0.1:{forward.getsockname()[1]}/"
+        result = _direct_recorder_with_viewer(url, timeout=0.5)
+    assert result["viewer_ready"] is False
+
+
+def test_slow_forwarded_viewer_is_ready_within_the_request_timeout() -> None:
+    import http.server
+    import threading
+    import time
+
+    class SlowViewer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            time.sleep(0.5)  # a remote forward's round trip, longer than a LAN probe would wait
+            self.send_response(200)
+            self.end_headers()
+
+    viewer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowViewer)
+    threading.Thread(target=viewer.serve_forever, daemon=True).start()
+    try:
+        result = _direct_recorder_with_viewer(f"http://127.0.0.1:{viewer.server_port}/", timeout=2.0)
+    finally:
+        viewer.shutdown()
+        viewer.server_close()
+    assert result["viewer_ready"] is True
+
+
+@pytest.mark.parametrize("viewer", ["localhost:9090", "ftp://node7:9090/", "http:///"])
+def test_dashboard_refuses_a_viewer_that_is_not_an_http_url(viewer: str, capsys) -> None:
+    from dex_scale.cli import build_parser
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["dashboard", "--web", "--recorder", "node7:4000", "--viewer", viewer])
+    assert "viewer URL must be an absolute http or https URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("viewer", ["http://node7:90900/", "http://node7:abc/"])
+def test_dashboard_refuses_a_viewer_url_with_an_invalid_port(viewer: str, capsys) -> None:
+    from dex_scale.cli import build_parser
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["dashboard", "--web", "--recorder", "node7:4000", "--viewer", viewer])
+    assert "viewer URL has an invalid port" in capsys.readouterr().err
 
 
 def test_direct_play_submits_to_the_worker_and_refuses_when_busy():

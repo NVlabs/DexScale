@@ -1,7 +1,7 @@
 # Experiment recipes
 
 The Dex recipes use the `dex`, `dex-rl` and `fabrics-sim` checkouts on
-`release/1.0.0`. `scripts/workflows/register_dex_tasks.py` registers their task
+`release/1.1.0`. `scripts/workflows/register_dex_tasks.py` registers their task
 IDs. Isaac Lab recipes use the tasks provided by the installed Isaac Lab runtime.
 
 The Ant, Cartpole and Shadow Hand configs train Isaac Lab core tasks and need no setup script.

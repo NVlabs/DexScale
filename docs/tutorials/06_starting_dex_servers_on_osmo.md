@@ -8,12 +8,13 @@ patch to Isaac Lab, then starts its DexScaleServer and worker pool.
 
 ## Image and access prerequisites
 
-Build the RDMA runtime layer on NVIDIA's public Isaac Lab 3.0.0 image, which
-includes Isaac Sim. Use your own registry tag for `RUNTIME_IMAGE`, and log in
+Build the RDMA runtime layer on the compatible Isaac Lab 3.1.0 image, which
+includes Isaac Sim. Use the digest pinned in the
+[README](../../README.md#container). Use your own registry tag for `RUNTIME_IMAGE`, and log in
 to that registry before pushing:
 
 ```bash
-BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.0.0@sha256:f70acc9ed3bc3fc67099a0c5715379c432cc9965623cabbaf54f74599997e245
+BASE_IMAGE=nvcr.io/nvidia/isaac-lab:3.1.0@sha256:ebb5720b0da15bd47cc579541c08b05ec37fd7c82a19a91bb5e5ad4114dce478
 RUNTIME_IMAGE=registry.example.com/team/dex-scale:stage-reuse-runtime
 ./docker/build_rdma_image.sh --base "$BASE_IMAGE" --tag "$RUNTIME_IMAGE"
 # If the image needs uploading for remote workers, push to your own registry.
@@ -106,7 +107,7 @@ It checks InfiniBand access, installs the application workspace and starts
 DexScaleServer with `DEX_SCALE_DEPS_ROOT=/dex_ws`. `/dex_ws/dex/src` is
 prepended to the inherited `PYTHONPATH`, so `dextrah` is importable with `launch --skip_setup`.
 A dex checkout without `src/dextrah` is refused. Select the matching
-`release/1.0.0` branch for the coordinated release.
+`release/1.1.0` branch for the coordinated release.
 Existing application branches are updated with fast-forward-only merges; a
 divergent checkout fails startup instead of silently installing an older revision.
 Gloo uses `GLOO_SOCKET_IFNAME=eth0`
@@ -120,10 +121,10 @@ templates select these lifecycle branches:
 
 | Repository | Workflow parameter | Default branch |
 |---|---|---|
-| dex-scale | `dex_scale_branch` | `release/1.0.0` |
-| dex-rl | `dex_rl` | `release/1.0.0` |
-| dex | `dex_branch` | `release/1.0.0` |
-| fabrics-sim | `fabrics_branch` | `release/1.0.0` |
+| dex-scale | `dex_scale_branch` | `release/1.1.0` |
+| dex-rl | `dex_rl` | `release/1.1.0` |
+| dex | `dex_branch` | `release/1.1.0` |
+| fabrics-sim | `fabrics_branch` | `release/1.1.0` |
 
 Other dependency repositories keep their existing refs. Publish matching application branches before
 submitting these workflows; a local branch is not available inside a remote task. To override

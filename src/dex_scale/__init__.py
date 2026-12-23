@@ -5,7 +5,7 @@ A modern distributed computing framework for managing Isaac Sim workloads across
 multiple GPUs with shared memory acceleration.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # The orchestration stack pulls in torch and the dex_server; import it on
 # first attribute access so ``dex_scale --help`` and ``import dex_scale`` stay

@@ -72,7 +72,7 @@ default-values:
   memory: 400Gi
   storage: 256Gi
   enable_cameras: "0"
-  dex_branch: release/1.0.0
-  fabrics_branch: release/1.0.0
-  dex_rl: release/1.0.0
-  dex_scale_branch: release/1.0.0
+  dex_branch: release/1.1.0
+  fabrics_branch: release/1.1.0
+  dex_rl: release/1.1.0
+  dex_scale_branch: release/1.1.0

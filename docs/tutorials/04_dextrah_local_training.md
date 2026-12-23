@@ -60,8 +60,8 @@ config = ExperimentConfig(
     seed=42,
 
     deps=[
-        Dep(path="dex", branch="release/1.0.0"),
-        Dep(path="fabrics-sim", branch="release/1.0.0"),
+        Dep(path="dex", branch="release/1.1.0"),
+        Dep(path="fabrics-sim", branch="release/1.1.0"),
     ],
 
     rollout_setup_scripts=[
@@ -214,8 +214,8 @@ sizes if you change the task's rollout horizon or sequence length.
 
 ```python
 deps=[
-    Dep(path="dex", branch="release/1.0.0"),
-    Dep(path="fabrics-sim", branch="release/1.0.0"),
+    Dep(path="dex", branch="release/1.1.0"),
+    Dep(path="fabrics-sim", branch="release/1.1.0"),
 ],
 ```
 

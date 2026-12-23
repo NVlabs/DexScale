@@ -76,6 +76,51 @@ def test_shipped_yaml_task_arguments_then_overlay_reuse_native_config_validation
     assert experiment.algo_cfg['optimizer']['lr'] == 0.0002
 
 
+def shipped_learner(directory, algorithm, task):
+    config_path = config_root() / directory / f"dex_rl_{algorithm}_cfg.yaml"
+    learner = DexRLLearner({
+        "task": task, "config": str(config_path), "algorithm": algorithm,
+        "policy_device": "cpu", "config_overrides": [],
+    })
+    learner.algorithm_config = learner.load_algorithm_config()
+    return learner
+
+
+def test_micro_batch_overlay_is_a_field_dex_rl_reads_on_the_policy_and_the_critic(tmp_path):
+    from dex_rl.algos.ppo.config import CriticConfig
+    from dex_rl.algos.registry import get_config_class
+
+    # This yaml has a critic block of its own: an overlay cannot introduce one.
+    task = "Isaac-Reorient-Cube-Shadow-Direct"
+    learner = shipped_learner("shadow_hand_ff", "ppo", task)
+    contract = learner.connection_config()
+    policy_micro = learner.algorithm_config["algo_cfg"]["minibatch_size"] // 2
+    critic_micro = learner.algorithm_config["critic"]["minibatch_size"] // 2
+    learner._apply_learner_config(overlay(tmp_path, {
+        "algo_cfg": {"micro_batch_size": policy_micro},
+        "critic": {"micro_batch_size": critic_micro},
+    }))
+    assert learner.connection_config() == contract
+    # dex-rl refuses an algo_cfg key PPO does not read when it builds the run config, and a
+    # critic key the block does not take when the critic parses its block.
+    experiment = get_config_class("ppo").from_dex_rl_cfg(
+        learner.algorithm_config, task_id=task, algorithm="ppo",
+        num_envs=8192, device="cpu", seed=42)
+    assert experiment.algo_cfg["micro_batch_size"] == policy_micro
+    assert CriticConfig.from_dict(experiment.critic).micro_batch_size == critic_micro
+
+
+def test_micro_batch_overlay_on_an_algorithm_without_micro_batches_is_refused_by_dex_rl(tmp_path):
+    from dex_rl.algos.registry import get_config_class
+
+    learner = shipped_learner("ant", "sac", "Isaac-Ant-Direct")
+    learner._apply_learner_config(overlay(tmp_path, {"algo_cfg": {"micro_batch_size": 128}}))
+    with pytest.raises(ValueError, match="does not read.*micro_batch_size"):
+        get_config_class("sac").from_dex_rl_cfg(
+            learner.algorithm_config, task_id="Isaac-Ant-Direct", algorithm="sac",
+            num_envs=8192, device="cpu", seed=42)
+
+
 @pytest.mark.parametrize("fields", [
     {"policy": {"activation": "relu"}}, {"rollout_horizon": 64},
     {"algo_cfg": {"normalization": {"obs": {"clip": 10}}}},

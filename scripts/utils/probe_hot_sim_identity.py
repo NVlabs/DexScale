@@ -87,26 +87,25 @@ def _graph_addresses(bindings) -> dict[str, tuple]:
 
 def sim_identity(context, refs=None, *, env=None, include_graph_buffers=True) -> dict:
     """Snapshot persistent backend allocations; asset/view wrappers are disposable."""
-    manager = context.physics_manager
+    manager = context.backend_manager
     if manager.__module__.startswith("isaaclab_newton."):
-        from isaaclab_newton.physics import NewtonManager
-
+        backend = manager.backend
         physics = {
-            name: id(getattr(NewtonManager, name))
-            for name in ("_solver", "_adapter", "_contacts", "_collision_pipeline", "_graph")
+            name: id(getattr(backend, name))
+            for name in ("solver", "actuators", "contacts", "collision_pipeline", "model", "control")
         }
-        physics.update({name: id(getattr(NewtonManager.backend, name)) for name in ("model", "control")})
+        physics["backend"] = id(backend)
+        physics["graphs"] = {repr(key): id(graph) for key, graph in backend.graphs.items()}
         # A solver may swap the two state references while stepping.
-        physics["state_ids"] = sorted(id(getattr(NewtonManager.backend, name)) for name in ("state_0", "state_1"))
-        physics["capture_pending"] = NewtonManager._graph_capture_pending
-    elif manager.__module__.startswith("isaaclab_physx."):
+        physics["state_ids"] = sorted(id(getattr(backend, name)) for name in ("state_0", "state_1"))
+    elif manager.__module__.startswith("isaaclab_isaacsim."):
         physics = {"backend": id(manager.backend), "simulation_view": id(manager.get_physics_sim_view())}
     else:
         raise RuntimeError(f"Reuse probe does not support physics manager {manager}")
 
     graph_buffers = {}
     if include_graph_buffers and manager.__module__.startswith("isaaclab_newton."):
-        graph_buffers = _graph_addresses(NewtonManager._articulation_graph_buffers)
+        graph_buffers = _graph_addresses(manager._articulation_graph_buffers)
     return {"physics": physics, "graph_buffers": graph_buffers}
 
 
@@ -155,7 +154,7 @@ class HotReuseMonitor:
         module = frame.f_globals.get("__name__", "")
         name = frame.f_code.co_name
         operation = None
-        if module.startswith(("isaaclab.physics.", "isaaclab_newton.physics.", "isaaclab_physx.physics.")):
+        if module.startswith(("isaaclab.physics.", "isaaclab_newton.physics.", "isaaclab_isaacsim.physics.")):
             if name in {"initialize", "reset", "close", "stop", "play", "start_simulation", "initialize_solver",
                         "set_decimation", "_warmup_and_create_views", "_build_solver"}:
                 operation = "physics_lifecycle"
@@ -169,21 +168,22 @@ class HotReuseMonitor:
             # Render and sensor-read graphs may use fresh output allocations.
             # The retained physics/actuator graph must never be recaptured.
             caller = frame.f_back
-            capture_target = None
             while caller is not None:
                 caller_module = caller.f_globals.get("__name__", "")
-                if caller.f_code.co_name == "capture_graph":
-                    capture_target = caller.f_locals["capture_target"]
-                # A camera or ray caster captures its own query graph in NewtonQueries.run_query; the
-                # BVH refit graph run_query also captures belongs to the shared physics state.
-                if caller.f_code.co_name == "run_query" and capture_target is caller.f_locals["query"]:
-                    operation = None
-                    break
-                if (caller_module.startswith(("isaaclab_newton.physics.", "isaaclab_physx.physics."))
+                if caller_module == "isaaclab_newton.physics.newton_backend" and caller.f_code.co_name == "capture_graph":
+                    # The shared helper also serves disposable query buffers. A BVH refit
+                    # calls it from the backend itself, so still counts as physics work.
+                    owner = caller.f_back
+                    if owner is not None and owner.f_globals.get("__name__", "").startswith(
+                        ("isaaclab_newton.renderers.", "isaaclab_newton.sensors.")
+                    ):
+                        operation = None
+                        break
+                if (caller_module.startswith(("isaaclab_newton.physics.", "isaaclab_isaacsim.physics."))
                         or ".actuators." in caller_module):
                     operation = "graph_capture"
                 caller = caller.f_back
-        elif module.startswith(("isaaclab.cloner", "isaaclab_newton.cloner", "isaaclab_physx.cloner")):
+        elif module.startswith(("isaaclab.cloner", "isaaclab_newton.cloner", "isaaclab_isaacsim.cloner")):
             if name in {"replicate", "usd_replicate", "newton_physics_replicate", "_replicate_newton",
                         "replicate_builder_mapping"}:
                 operation = "clone"

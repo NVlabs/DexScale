@@ -2,19 +2,16 @@
 # Install the bundled runtime patch into an existing Isaac Lab source tree.
 set -euo pipefail
 
-patch_only=false
-if [[ "${1-}" == --patch-only ]]; then
-    patch_only=true
-    shift
-fi
-if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 [--patch-only] ISAACLAB_SOURCE_ROOT" >&2
+if [[ $# -ne 2 || ${1-} != --patch-only ]]; then
+    echo "Usage: $0 --patch-only ISAACLAB_SOURCE_ROOT" >&2
+    echo "Install Lab's locked dependencies using the README first; this helper only patches source." >&2
     exit 2
 fi
+shift
 
 isaaclab_source=$1
-if [[ ! -f "$isaaclab_source/isaaclab.sh" ]]; then
-    echo "Isaac Lab source root must contain isaaclab.sh: $isaaclab_source" >&2
+if [[ ! -f "$isaaclab_source/pyproject.toml" || ! -f "$isaaclab_source/uv.lock" ]]; then
+    echo "Isaac Lab source root must contain pyproject.toml and uv.lock: $isaaclab_source" >&2
     exit 1
 fi
 
@@ -34,10 +31,5 @@ else
     echo "Applied Isaac Lab runtime patch."
 fi
 
-# An existing editable install serves the patched sources without reinstalling
-# dependencies. Fresh installations still need Lab's installer, including retries.
-if $patch_only; then
-    exit 0
-fi
-cd -- "$isaaclab_source"
-bash ./isaaclab.sh --install
+# The existing editable install serves these sources. Dependency resolution is
+# completed separately as described in the README, preserving the frozen lock and venv identity.

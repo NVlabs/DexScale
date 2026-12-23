@@ -2,8 +2,8 @@ Isaac Lab stage-reuse patch
 ==========================
 
 patches/isaaclab-stage-reuse.patch contains changes and source context for
-Isaac Lab v3.0.0 at commit e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4:
-https://github.com/isaac-sim/IsaacLab/tree/e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4
+Isaac Lab v3.1.0 at commit ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278:
+https://github.com/isaac-sim/IsaacLab/tree/ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278
 
 Copyright (c) 2022-2026, The Isaac Lab Project Developers
 (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).

@@ -177,28 +177,6 @@ def _purge_camera_buffers(*, exclude_ids: set[int] | None = None) -> int:
     return n_cleared
 
 
-def _release_physics_manager_sim() -> int:
-    """Drop the physics manager's cached ``SimulationContext``.
-
-    ``PhysicsManager`` holds the active sim in a class variable and clears it
-    only when ``close()`` finds ``sim.physics_manager is cls``. That guard does
-    not fire in practice: after ``env.close()`` the class variable is still set
-    even though ``SimulationContext._instance`` is ``None``, and calling
-    ``sim.physics_manager.close()`` by hand does not clear it either. Clearing
-    it directly releases the sim, its interactive scene, the articulations and
-    their warp arrays -- otherwise they stay resident for the life of the
-    worker. The backend teardown itself already ran via ``clear_instance``;
-    only the stale cache is left.
-    """
-    from isaaclab.physics.physics_manager import PhysicsManager
-
-    if PhysicsManager._sim is None:
-        return 0
-    PhysicsManager._sim = None
-    PhysicsManager._cfg = None
-    return 1
-
-
 def _pump_app_updates(num_frames: int) -> int:
     """Let Kit run the teardown it defers to its update loop.
 
@@ -268,7 +246,6 @@ def force_clear_isaaclab_env(env: Any) -> dict:
         "camera_buffers": 0,
         "stat_cache": 0,
         "app_updates": 0,
-        "physics_manager": 0,
         "fabrics_sim": {},
     }
 
@@ -291,6 +268,5 @@ def force_clear_isaaclab_env(env: Any) -> dict:
     _safe("camera_buffers", _purge_camera_buffers)
     _safe("stat_cache", purge_omni_stat_cache)
     _safe("fabrics_sim", _teardown_fabrics_sim)
-    _safe("physics_manager", _release_physics_manager_sim)
     _safe("app_updates", _pump_app_updates, 4)
     return counts

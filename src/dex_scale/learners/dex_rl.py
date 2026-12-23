@@ -117,11 +117,11 @@ class DexRLLearner(Learner):
         f"{section}.{field}"
         for section, fields in {
             "algo_cfg": ("optimizer", "lr_scheduler", "num_updates", "num_epochs",
-                         "minibatch_size", "batch_size", "gradient_steps", "max_grad_norm",
-                         "clip_eps", "clip_value", "value_coef", "entropy_coef",
+                         "minibatch_size", "micro_batch_size", "batch_size", "gradient_steps",
+                         "max_grad_norm", "clip_eps", "clip_value", "value_coef", "entropy_coef",
                          "bounds_loss_coef", "shuffle_data", "gae_impl", "nan_guard"),
             "critic": ("optimizer", "lr_scheduler", "num_epochs", "minibatch_size",
-                       "clip_value", "shuffle_data"),
+                       "micro_batch_size", "clip_value", "shuffle_data"),
             "q_critic": ("optimizer", "lr_scheduler"),
         }.items()
         for field in fields
